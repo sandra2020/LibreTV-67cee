@@ -13,7 +13,15 @@ async function getPasswordHash() {
     if (cachedPasswordHash) {
         return cachedPasswordHash;
     }
-    
+
+    // 0. 优先用服务端注入的密码哈希（中间件按当前 PASSWORD 环境变量生成，永远与服务端一致；
+    //    localStorage 里可能是旧密码的哈希，会导致代理 401）
+    if (window.__ENV__ && window.__ENV__.PASSWORD && window.__ENV__.PASSWORD !== '{{PASSWORD}}') {
+        cachedPasswordHash = window.__ENV__.PASSWORD;
+        localStorage.setItem('proxyAuthHash', cachedPasswordHash);
+        return cachedPasswordHash;
+    }
+
     // 1. 优先从已存储的代理鉴权哈希获取
     const storedHash = localStorage.getItem('proxyAuthHash');
     if (storedHash) {
