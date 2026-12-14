@@ -457,20 +457,25 @@ async function fetchDoubanData(url) {
     };
 
     try {
-        // 添加鉴权参数到代理URL
-        const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
-            await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(url)) :
-            PROXY_URL + encodeURIComponent(url);
-            
-        // 尝试直接访问（豆瓣API可能允许部分CORS请求）
-        const response = await fetch(proxiedUrl, fetchOptions);
-        clearTimeout(timeoutId);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP error! Status: ${response.status}`);
+        // 走站内代理；豆瓣接口偶发 400/超时，失败先重试两次再走备用通道
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ?
+                    await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(url)) :
+                    PROXY_URL + encodeURIComponent(url);
+                const response = await fetch(proxiedUrl, fetchOptions);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! Status: ${response.status}`);
+                }
+                clearTimeout(timeoutId);
+                return await response.json();
+            } catch (e) {
+                lastErr = e;
+                if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+            }
         }
-        
-        return await response.json();
+        throw lastErr;
     } catch (err) {
         console.error("豆瓣 API 请求失败（直接代理）：", err);
         
