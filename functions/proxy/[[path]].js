@@ -499,6 +499,29 @@ export async function onRequest(context) {
 
         logDebug(`收到代理请求: ${targetUrl}`);
 
+        // --- 图片透传 ---
+        // 原流程用 response.text() 读内容，二进制图片会被读坏；
+        // 图片请求直接透传字节流，不进 KV 文本缓存。
+        // 豆瓣图床无豆瓣 Referer 返回 403/418，目标为豆瓣域名时带上豆瓣 Referer。
+        if (/\.(jpg|jpeg|png|gif|webp|bmp|avif|svg)(\?|$)/i.test(targetUrl)) {
+            const targetHost = new URL(targetUrl).hostname;
+            const isDouban = targetHost.endsWith('doubanio.com') || targetHost.endsWith('douban.com');
+            const imgHeaders = new Headers({
+                'User-Agent': getRandomUserAgent(),
+                'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
+                'Referer': isDouban ? 'https://movie.douban.com/' : (request.headers.get('Referer') || new URL(targetUrl).origin)
+            });
+            const imgResponse = await fetch(targetUrl, { headers: imgHeaders, redirect: 'follow' });
+            if (!imgResponse.ok) {
+                return createResponse(`图片代理请求失败: ${imgResponse.status}`, imgResponse.status);
+            }
+            const outHeaders = new Headers();
+            outHeaders.set('Content-Type', imgResponse.headers.get('Content-Type') || 'image/jpeg');
+            outHeaders.set('Cache-Control', `public, max-age=${CACHE_TTL}`);
+            outHeaders.set('Access-Control-Allow-Origin', '*');
+            return new Response(imgResponse.body, { status: 200, headers: outHeaders });
+        }
+
         // --- 缓存检查 (KV) ---
         const cacheKey = `proxy_raw:${targetUrl}`; // 使用原始内容的缓存键
         let kvNamespace = null;
