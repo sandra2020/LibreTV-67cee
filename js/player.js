@@ -91,6 +91,8 @@ let shortcutHintTimeout = null; // 用于控制快捷键提示显示时间
 let adFilteringEnabled = true; // 默认开启广告过滤
 let progressSaveInterval = null; // 定期保存进度的计时器
 let currentVideoUrl = ''; // 记录当前实际的视频URL
+let lastHistorySaveSig = ''; // 上次写入观看历史的签名，避免 playing 事件反复写
+let lastHistorySaveAt = 0;
 const isWebkit = (typeof window.webkitConvertPointFromNodeToPage === 'function')
 Artplayer.FULLSCREEN_WEB_IN_BODY = true;
 
@@ -719,6 +721,12 @@ function initPlayer(videoUrl) {
     // 添加移动端长按三倍速播放功能
     setupLongPressSpeedControl();
 
+    // 实际开始播放即记入观看历史（覆盖直接打开链接、元数据慢/失败、3 秒内离开等漏记场景）
+    art.on('video:playing', function () {
+        saveToHistory();
+        startProgressSaveInterval();
+    });
+
     // 视频播放结束事件
     art.on('video:ended', function () {
         videoHasEnded = true;
@@ -1083,10 +1091,18 @@ function setupProgressBarPreciseClicks() {
 
 // 在播放器初始化后添加视频到历史记录
 function saveToHistory() {
-    // 确保 currentEpisodes 非空且有当前视频URL
-    if (!currentEpisodes || currentEpisodes.length === 0 || !currentVideoUrl) {
+    // 只要经本站播放页实际播放就记录：直接打开播放链接时可能没有集数列表，不能因此漏记
+    if (!currentVideoUrl) {
         return;
     }
+    // 同一片+集+地址 15 秒内只写一次（playing 事件会多次触发）
+    const historySig = `${currentVideoTitle}|${currentEpisodeIndex}|${currentVideoUrl}`;
+    const nowMs = Date.now();
+    if (historySig === lastHistorySaveSig && nowMs - lastHistorySaveAt < 15000) {
+        return;
+    }
+    lastHistorySaveSig = historySig;
+    lastHistorySaveAt = nowMs;
 
     // 尝试从URL中获取参数
     const urlParams = new URLSearchParams(window.location.search);
@@ -1124,7 +1140,7 @@ function saveToHistory() {
         timestamp: Date.now(),
         playbackPosition: currentPosition,
         duration: videoDuration,
-        episodes: currentEpisodes && currentEpisodes.length > 0 ? [...currentEpisodes] : []
+        episodes: currentEpisodes && currentEpisodes.length > 0 ? [...currentEpisodes] : [currentVideoUrl]
     };
     
     try {
@@ -1140,6 +1156,7 @@ function saveToHistory() {
         if (existingIndex !== -1) {
             // 存在则更新现有记录的当前集数、时间戳、播放进度和URL等
             const existingItem = history[existingIndex];
+            const episodeChanged = existingItem.episodeIndex !== videoInfo.episodeIndex;
             existingItem.episodeIndex = videoInfo.episodeIndex;
             existingItem.timestamp = videoInfo.timestamp;
             existingItem.sourceName = videoInfo.sourceName; // Should be consistent, but update just in case
@@ -1150,8 +1167,9 @@ function saveToHistory() {
             existingItem.directVideoUrl = videoInfo.directVideoUrl; // Current episode's direct URL
             existingItem.url = videoInfo.url; // Player link for the current episode
 
-            // 更新播放进度信息
-            existingItem.playbackPosition = videoInfo.playbackPosition > 10 ? videoInfo.playbackPosition : (existingItem.playbackPosition || 0);
+            // 更新播放进度信息（换集后不沿用上一集进度）
+            existingItem.playbackPosition = episodeChanged ? (videoInfo.playbackPosition || 0)
+                : (videoInfo.playbackPosition > 10 ? videoInfo.playbackPosition : (existingItem.playbackPosition || 0));
             existingItem.duration = videoInfo.duration || existingItem.duration;
             
             // 更新集数列表（如果新的集数列表与存储的不同，例如集数增加了）
@@ -1253,14 +1271,19 @@ function saveCurrentProgress() {
         // --- 新增：同步更新 viewingHistory 中的进度 ---
         try {
             const historyRaw = localStorage.getItem('viewingHistory');
-            if (historyRaw) {
+            if (!historyRaw) {
+                saveToHistory();
+            } else {
                 const history = JSON.parse(historyRaw);
                 // 用 title + 集数索引唯一标识
                 const idx = history.findIndex(item =>
                     item.title === currentVideoTitle &&
                     (item.episodeIndex === undefined || item.episodeIndex === currentEpisodeIndex)
                 );
-                if (idx !== -1) {
+                if (idx === -1) {
+                    // 历史里没有这条（此前漏记）：补建一条，进度随之写入
+                    saveToHistory();
+                } else {
                     // 只在进度有明显变化时才更新，减少写入
                     if (
                         Math.abs((history[idx].playbackPosition || 0) - currentTime) > 2 ||
@@ -1268,6 +1291,7 @@ function saveCurrentProgress() {
                     ) {
                         history[idx].playbackPosition = currentTime;
                         history[idx].duration = duration;
+                        history[idx].episodeIndex = currentEpisodeIndex;
                         history[idx].timestamp = Date.now();
                         localStorage.setItem('viewingHistory', JSON.stringify(history));
                     }
