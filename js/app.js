@@ -385,6 +385,7 @@ function selectAllAPIs(selectAll = true, group = false) {
             else if (selectAll) checkbox.checked = false;
         } else if (group === 'adult') {
             if (isAdult) checkbox.checked = selectAll;
+            else if (selectAll) checkbox.checked = false;
         } else {
             checkbox.checked = selectAll;
         }
