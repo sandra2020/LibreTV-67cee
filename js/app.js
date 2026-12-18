@@ -621,6 +621,28 @@ function getCustomApiInfo(customApiIndex) {
     return customAPIs[index];
 }
 
+
+// 搜索相关性：片名去空格标点后包含完整搜索词为最相关；
+// 只含部分词（最长公共子串达到阈值）排后面；完全不相关剔除。
+// 部分采集源不按关键词搜索、直接返回最新列表，靠这里过滤。
+function normalizeSearchText(text) {
+    return (text || '').toString().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+function searchRelevanceTier(name, query) {
+    const n = normalizeSearchText(name);
+    const q = normalizeSearchText(query);
+    if (!q) return 0;
+    if (n.includes(q)) return 0;
+    const need = Math.max(2, Math.ceil(q.length / 2));
+    if (q.length <= 2) return -1;
+    for (let len = q.length - 1; len >= need; len--) {
+        for (let i = 0; i + len <= q.length; i++) {
+            if (n.includes(q.substr(i, len))) return 1;
+        }
+    }
+    return -1;
+}
+
 // 搜索功能 - 修改为支持多选API和多页结果
 async function search() {
     // 强化的密码保护校验 - 防止绕过
@@ -674,8 +696,17 @@ async function search() {
             }
         });
 
-        // 对搜索结果进行排序：按名称优先，名称相同时按接口源排序
+        // 相关性过滤：剔除片名与搜索词完全不相关的结果（源站返回的最新列表等）
+        allResults = allResults
+            .map(item => ({ item, tier: searchRelevanceTier(item.vod_name, query) }))
+            .filter(x => x.tier >= 0)
+            .sort((x, y) => x.tier - y.tier)
+            .map(x => x.item);
+
+        // 对搜索结果进行排序：相关性优先，其次按名称，名称相同时按接口源排序
         allResults.sort((a, b) => {
+            const tierCompare = searchRelevanceTier(a.vod_name, query) - searchRelevanceTier(b.vod_name, query);
+            if (tierCompare !== 0) return tierCompare;
             // 首先按照视频名称排序
             const nameCompare = (a.vod_name || '').localeCompare(b.vod_name || '');
             if (nameCompare !== 0) return nameCompare;
