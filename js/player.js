@@ -415,8 +415,8 @@ function initPlayer(videoUrl) {
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 90,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
         maxBufferSize: 30 * 1000 * 1000,
         maxBufferHole: 0.5,
         fragLoadingMaxRetry: 6,
@@ -493,6 +493,7 @@ function initPlayer(videoUrl) {
                 let playbackStarted = false;
                 // 跟踪视频是否出现bufferAppendError
                 let bufferAppendErrorCount = 0;
+                let fatalRecoveryCount = 0;
 
                 // 监听视频播放事件
                 video.addEventListener('playing', function () {
@@ -549,18 +550,25 @@ function initPlayer(videoUrl) {
                         }
                     }
 
-                    // 如果是致命错误，且视频未播放
-                    if (data.fatal && !playbackStarted) {
-                        // 尝试恢复错误
+                    // 致命错误一律尝试恢复（播放中途分片失败也不能停在转圈）
+                    if (data.fatal) {
+                        if (fatalRecoveryCount >= 10) {
+                            if (!errorDisplayed) {
+                                errorDisplayed = true;
+                                showError('视频加载失败，可能是格式不兼容或源不可用');
+                            }
+                            return;
+                        }
+                        fatalRecoveryCount++;
                         switch (data.type) {
                             case Hls.ErrorTypes.NETWORK_ERROR:
-                                hls.startLoad();
+                                setTimeout(function () { hls.startLoad(); }, 1000);
                                 break;
                             case Hls.ErrorTypes.MEDIA_ERROR:
+                                if (fatalRecoveryCount === 2) hls.swapAudioCodec();
                                 hls.recoverMediaError();
                                 break;
                             default:
-                                // 仅在多次恢复尝试后显示错误
                                 if (errorCount > 3 && !errorDisplayed) {
                                     errorDisplayed = true;
                                     showError('视频加载失败，可能是格式不兼容或源不可用');
@@ -572,6 +580,7 @@ function initPlayer(videoUrl) {
 
                 // 监听分段加载事件
                 hls.on(Hls.Events.FRAG_LOADED, function () {
+                    fatalRecoveryCount = 0;
                     document.getElementById('player-loading').style.display = 'none';
                 });
 
