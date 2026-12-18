@@ -79,6 +79,7 @@
                     <button onclick="selectAllAPIs(true)" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全选</button>
                     <button onclick="selectAllAPIs(false)" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全不选</button>
                     <button onclick="selectAllAPIs(true, true)" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-white text-xs rounded">全选普通资源</button>
+                    <button onclick="selectAllAPIs(true, 'adult')" class="px-2 py-1 bg-[#333] hover:bg-[#444] text-pink-300 text-xs rounded">全选成人资源</button>
                 </div>
                 
                 <!-- API选择区域 - 使用滚动区域 -->
@@ -90,7 +91,7 @@
                 
                 <!-- API信息显示 -->
                 <div class="text-xs text-gray-500 flex justify-between items-center">
-                    <span>已选API数量：<span id="selectedApiCount" class="text-white">0</span></span>
+                    <span>已选API数量：<span id="selectedApiCount" class="text-white">0</span>（普通 <span id="selectedNormalCount" class="text-white">0</span> / 成人 <span id="selectedAdultCount" class="text-pink-300">0</span>）</span>
                     <span id="siteStatus" class="ml-2"></span>
                 </div>
             </div>

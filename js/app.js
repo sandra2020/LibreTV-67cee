@@ -111,7 +111,7 @@ function initAPICheckboxes() {
 // 添加成人API列表
 function addAdultAPI() {
     // 仅在隐藏设置为false时添加成人API组
-    if (!HIDE_BUILTIN_ADULT_APIS && (localStorage.getItem('yellowFilterEnabled') === 'false')) {
+    if (!HIDE_BUILTIN_ADULT_APIS) {
         const container = document.getElementById('apiCheckboxes');
 
         // 添加成人API组标题
@@ -120,7 +120,7 @@ function addAdultAPI() {
         adultdiv.className = 'grid grid-cols-2 gap-2';
         const adultTitle = document.createElement('div');
         adultTitle.className = 'api-group-title adult';
-        adultTitle.innerHTML = `黄色资源采集站 <span class="adult-warning">
+        adultTitle.innerHTML = `成人资源 <span class="adult-warning">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
@@ -359,15 +359,32 @@ function updateSelectedApiCount() {
     if (countEl) {
         countEl.textContent = selectedAPIs.length;
     }
+    let normal = 0, adult = 0;
+    selectedAPIs.forEach(id => {
+        if (id.startsWith('custom_')) {
+            const c = customAPIs[parseInt(id.slice(7))];
+            if (c && c.isAdult) adult++; else normal++;
+        } else if (API_SITES[id] && API_SITES[id].adult) adult++;
+        else normal++;
+    });
+    const nEl = document.getElementById('selectedNormalCount');
+    const aEl = document.getElementById('selectedAdultCount');
+    if (nEl) nEl.textContent = normal;
+    if (aEl) aEl.textContent = adult;
 }
 
 // 全选或取消全选API
-function selectAllAPIs(selectAll = true, excludeAdult = false) {
+function selectAllAPIs(selectAll = true, group = false) {
+    // group: false=全部, true/'normal'=仅普通资源, 'adult'=仅成人资源（组外保持原勾选）
     const checkboxes = document.querySelectorAll('#apiCheckboxes input[type="checkbox"]');
 
     checkboxes.forEach(checkbox => {
-        if (excludeAdult && checkbox.classList.contains('api-adult')) {
-            checkbox.checked = false;
+        const isAdult = checkbox.classList.contains('api-adult');
+        if (group === true || group === 'normal') {
+            if (!isAdult) checkbox.checked = selectAll;
+            else if (selectAll) checkbox.checked = false;
+        } else if (group === 'adult') {
+            if (isAdult) checkbox.checked = selectAll;
         } else {
             checkbox.checked = selectAll;
         }
