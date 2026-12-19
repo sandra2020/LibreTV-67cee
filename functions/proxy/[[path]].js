@@ -79,7 +79,7 @@ export async function onRequest(context) {
         const timestamp = url.searchParams.get('t');
         
         // 获取服务器端密码
-        const serverPassword = env.PASSWORD;
+        const serverPassword = (env.PASSWORD || '').trim();
         if (!serverPassword) {
             console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
             return false;
@@ -114,18 +114,6 @@ export async function onRequest(context) {
         }
         
         return true;
-    }
-
-    // 验证鉴权（主函数调用）
-    if (!validateAuth(request, env)) {
-        return new Response('Unauthorized', { 
-            status: 401,
-            headers: {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-                'Access-Control-Allow-Headers': '*'
-            }
-        });
     }
 
     // 输出调试日志 (需要设置 DEBUG: true 环境变量)
@@ -259,17 +247,40 @@ export async function onRequest(context) {
                 : (request.headers.get('Referer') || new URL(targetUrl).origin)
         });
 
-        try {
-            // 直接请求目标 URL
-            logDebug(`开始直接请求: ${targetUrl}`);
-            // Cloudflare Functions 的 fetch 默认支持重定向
-            const response = await fetch(targetUrl, { headers, redirect: 'follow' });
+        const targetHost = new URL(targetUrl).hostname;
+        const isDoubanTarget = targetHost.endsWith('douban.com') || targetHost.endsWith('doubanio.com');
+        const maxAttempts = isDoubanTarget ? 3 : 1;
+        const doubanUserAgents = [
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+        ];
 
-            if (!response.ok) {
-                 const errorBody = await response.text().catch(() => '');
-                 logDebug(`请求失败: ${response.status} ${response.statusText} - ${targetUrl}`);
-                 throw new Error(`HTTP error ${response.status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 150)}`);
+        try {
+            let response = null;
+            let lastError = null;
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                const attemptHeaders = new Headers(headers);
+                if (isDoubanTarget) {
+                    attemptHeaders.set('User-Agent', doubanUserAgents[attempt % doubanUserAgents.length]);
+                    attemptHeaders.set('Accept', 'application/json, text/plain, */*');
+                    attemptHeaders.set('Accept-Language', 'zh-CN,zh;q=0.9');
+                    // 豆瓣对无 Cookie 的数据中心请求更容易返回 403/418，带上 bid 标识
+                    const bid = Math.random().toString(36).slice(2, 13);
+                    attemptHeaders.set('Cookie', `bid=${bid}; ll="108288"`);
+                }
+                logDebug(`开始直接请求 (第 ${attempt + 1} 次): ${targetUrl}`);
+                response = await fetch(targetUrl, { headers: attemptHeaders, redirect: 'follow' });
+                if (response.ok) break;
+                const errorBody = await response.text().catch(() => '');
+                logDebug(`请求失败: ${response.status} ${response.statusText} - ${targetUrl}`);
+                lastError = new Error(`HTTP error ${response.status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 150)}`);
+                response = null;
+                if (attempt < maxAttempts - 1) {
+                    await new Promise(r => setTimeout(r, 600 * (attempt + 1)));
+                }
             }
+            if (!response) throw lastError || new Error(`请求目标URL失败 ${targetUrl}`);
 
             // 读取响应内容为文本
             const content = await response.text();
@@ -589,7 +600,8 @@ export async function onRequest(context) {
         } else {
             logDebug(`内容不是 M3U8 (类型: ${contentType})，直接返回: ${targetUrl}`);
             const finalHeaders = new Headers(responseHeaders);
-            finalHeaders.set('Cache-Control', `public, max-age=${CACHE_TTL}`);
+            const isJson = (contentType || '').includes('json');
+            finalHeaders.set('Cache-Control', isJson ? 'public, max-age=600' : `public, max-age=${CACHE_TTL}`);
             // 添加 CORS 头，确保非 M3U8 内容也能跨域访问（例如图片、字幕文件等）
             finalHeaders.set("Access-Control-Allow-Origin", "*");
             finalHeaders.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
@@ -599,7 +611,10 @@ export async function onRequest(context) {
 
     } catch (error) {
         logDebug(`处理代理请求时发生严重错误: ${error.message} \n ${error.stack}`);
-        return createResponse(`代理处理错误: ${error.message}`, 500);
+        return createResponse(JSON.stringify({ success: false, error: `代理处理错误: ${error.message}` }), 502, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store'
+        });
     }
 }
 

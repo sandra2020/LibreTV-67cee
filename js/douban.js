@@ -442,66 +442,96 @@ function renderRecommend(tag, pageLimit, pageStart) {
 }
 
 async function fetchDoubanData(url) {
-    // 添加超时控制
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒超时
-    
-    // 设置请求选项，包括信号和头部
-    const fetchOptions = {
-        signal: controller.signal,
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-            'Referer': 'https://movie.douban.com/',
-            'Accept': 'application/json, text/plain, */*',
+    const cacheKey = 'doubanCache:' + url;
+    const readCache = () => {
+        try {
+            const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+            if (cached && Date.now() - cached.time < 30 * 60 * 1000) return cached.data;
+        } catch (e) { /* 缓存损坏时忽略 */ }
+        return null;
+    };
+    const writeCache = (data) => {
+        try {
+            localStorage.setItem(cacheKey, JSON.stringify({ time: Date.now(), data }));
+        } catch (e) { /* 存储空间不足时忽略 */ }
+    };
+    const validate = (data) => {
+        if (!data || (!Array.isArray(data.subjects) && !Array.isArray(data.tags))) {
+            throw new Error('豆瓣返回数据格式无效');
+        }
+        return data;
+    };
+    // 每次尝试用独立的超时控制器，避免第一次超时后重试请求被同一个已中止的信号误杀
+    const fetchJson = async (requestUrl, timeoutMs = 8000) => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetch(requestUrl, { signal: controller.signal });
+            if (!response.ok) {
+                const error = new Error(`HTTP error! Status: ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            return validate(await response.json());
+        } finally {
+            clearTimeout(timeoutId);
         }
     };
 
-    try {
-        // 走站内代理；豆瓣接口偶发 400/超时，失败先重试两次再走备用通道
-        let lastErr = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-            try {
-                const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ?
-                    await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(url)) :
-                    PROXY_URL + encodeURIComponent(url);
-                const response = await fetch(proxiedUrl, fetchOptions);
-                if (!response.ok) {
-                    throw new Error(`HTTP error! Status: ${response.status}`);
-                }
-                clearTimeout(timeoutId);
-                return await response.json();
-            } catch (e) {
-                lastErr = e;
-                if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
-            }
-        }
-        throw lastErr;
-    } catch (err) {
-        console.error("豆瓣 API 请求失败（直接代理）：", err);
-        
-        // 失败后尝试备用方法：作为备选
-        const fallbackUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
-        
+    // 主通道：站内代理。401 时清掉可能过期的鉴权哈希后重试一次。
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
         try {
-            const fallbackResponse = await fetch(fallbackUrl);
-            
-            if (!fallbackResponse.ok) {
-                throw new Error(`备用API请求失败! 状态: ${fallbackResponse.status}`);
+            const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
+                ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(url))
+                : PROXY_URL + encodeURIComponent(url);
+            const data = await fetchJson(proxiedUrl);
+            writeCache(data);
+            return data;
+        } catch (e) {
+            lastErr = e;
+            console.error(`豆瓣 API 请求失败（站内代理，第 ${attempt + 1} 次）：`, e);
+            if (e.status === 401 && window.ProxyAuth?.clearAuthCache) {
+                window.ProxyAuth.clearAuthCache();
             }
-            
-            const data = await fallbackResponse.json();
-            
-            // 解析原始内容
-            if (data && data.contents) {
-                return JSON.parse(data.contents);
-            } else {
-                throw new Error("无法获取有效数据");
-            }
-        } catch (fallbackErr) {
-            console.error("豆瓣 API 备用请求也失败：", fallbackErr);
-            throw fallbackErr; // 向上抛出错误，让调用者处理
+            if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
         }
     }
+
+    // 备用通道：多个公共代理依次尝试（allorigins 经常 522，不能只靠它一个）
+    const fallbacks = [
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+        `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`
+    ];
+    for (const fallbackUrl of fallbacks) {
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 8000);
+            let data;
+            try {
+                const response = await fetch(fallbackUrl, { signal: controller.signal });
+                if (!response.ok) throw new Error(`备用API请求失败! 状态: ${response.status}`);
+                data = await response.json();
+            } finally {
+                clearTimeout(timeoutId);
+            }
+            if (data && typeof data.contents === 'string') {
+                data = JSON.parse(data.contents);
+            }
+            validate(data);
+            writeCache(data);
+            return data;
+        } catch (fallbackErr) {
+            lastErr = fallbackErr;
+            console.error('豆瓣 API 备用请求失败：', fallbackUrl, fallbackErr);
+        }
+    }
+
+    // 全部失败时用 30 分钟内的缓存兜底，避免首页直接报错
+    const cached = readCache();
+    if (cached) return cached;
+    throw lastErr || new Error('无法获取豆瓣数据');
 }
 
 // 抽取渲染豆瓣卡片的逻辑到单独函数

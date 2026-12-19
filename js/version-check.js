@@ -17,71 +17,98 @@
     document.head.appendChild(style);
 })();
 
-// 获取版本信息
-async function fetchVersion(url, errorMessage, options = {}) {
-    const response = await fetch(url, options);
-    if (!response.ok) {
-        throw new Error(errorMessage);
+// 带超时的 fetch
+async function fetchWithTimeout(url, timeoutMs = 4000, options = {}) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal, cache: 'no-store' });
+    } finally {
+        clearTimeout(timeoutId);
     }
-    return await response.text();
+}
+
+// 把 ISO 日期转换成与 VERSION.txt 相同的 yyyyMMddhhmm（北京时间）格式
+function isoToVersionString(iso) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false
+    }).formatToParts(new Date(iso));
+    const get = (type) => parts.find(part => part.type === type).value;
+    return `${get('year')}${get('month')}${get('day')}${get('hour')}${get('minute')}`;
+}
+
+// 上游仓库已重构并移除了 VERSION.txt，改用最新提交时间判断是否有更新。
+// 依次尝试：站内代理 -> 直连 GitHub API -> 旧版 VERSION.txt 地址（万一恢复）。
+async function fetchLatestVersion() {
+    const commitApi = 'https://api.github.com/repos/LibreSpark/LibreTV/commits/main';
+    const attempts = [];
+
+    if (typeof PROXY_URL !== 'undefined') {
+        attempts.push(async () => {
+            let proxied = PROXY_URL + encodeURIComponent(commitApi);
+            if (window.ProxyAuth?.addAuthToProxyUrl) {
+                proxied = await window.ProxyAuth.addAuthToProxyUrl(proxied);
+            }
+            return proxied;
+        });
+    }
+    attempts.push(async () => commitApi);
+
+    for (const buildUrl of attempts) {
+        try {
+            const response = await fetchWithTimeout(await buildUrl(), 5000, {
+                headers: { 'Accept': 'application/vnd.github+json' }
+            });
+            if (!response.ok) continue;
+            const data = await response.json();
+            const date = data?.commit?.author?.date || data?.commit?.committer?.date;
+            if (date) return isoToVersionString(date);
+        } catch (error) {
+            console.log('通过 GitHub API 获取最新版本失败:', error.message);
+        }
+    }
+
+    const legacyUrls = [
+        'https://ghfast.top/raw.githubusercontent.com/LibreSpark/LibreTV/main/VERSION.txt',
+        'https://raw.githubusercontent.com/LibreSpark/LibreTV/main/VERSION.txt'
+    ];
+    for (const url of legacyUrls) {
+        try {
+            const response = await fetchWithTimeout(url, 4000);
+            if (!response.ok) continue;
+            const text = (await response.text()).trim();
+            if (/^\d{12}$/.test(text)) return text;
+        } catch (error) {
+            console.log('通过旧版地址获取最新版本失败:', error.message);
+        }
+    }
+    return null;
 }
 
 // 版本检查函数
 async function checkForUpdates() {
-    try {
-        // 获取当前版本
-        const currentVersion = await fetchVersion('/VERSION.txt', '获取当前版本失败', {
-            cache: 'no-store'
-        });
-        
-        // 获取最新版本
-        let latestVersion;
-        const VERSION_URL = {
-            PROXY: 'https://ghfast.top/raw.githubusercontent.com/LibreSpark/LibreTV/main/VERSION.txt',
-            DIRECT: 'https://raw.githubusercontent.com/LibreSpark/LibreTV/main/VERSION.txt'
-        };
-        const FETCH_TIMEOUT = 1500;
-        
-        try {
-            // 尝试使用代理URL获取最新版本
-            const proxyPromise = fetchVersion(VERSION_URL.PROXY, '代理请求失败');
-            const timeoutPromise = new Promise((_, reject) => 
-                setTimeout(() => reject(new Error('代理请求超时')), FETCH_TIMEOUT)
-            );
-            
-            latestVersion = await Promise.race([proxyPromise, timeoutPromise]);
-            console.log('通过代理服务器获取版本成功');
-        } catch (error) {
-            console.log('代理请求失败，尝试直接请求:', error.message);
-            try {
-                // 代理失败后尝试直接获取
-                latestVersion = await fetchVersion(VERSION_URL.DIRECT, '获取最新版本失败');
-                console.log('直接请求获取版本成功');
-            } catch (directError) {
-                console.error('所有版本检查请求均失败:', directError);
-                throw new Error('无法获取最新版本信息');
-            }
-        }
-        
-        console.log('当前版本:', currentVersion);
-        console.log('最新版本:', latestVersion);
-        
-        // 清理版本字符串（移除可能的空格或换行符）
-        const cleanCurrentVersion = currentVersion.trim();
-        const cleanLatestVersion = latestVersion.trim();
-        
-        // 返回版本信息
-        return {
-            current: cleanCurrentVersion,
-            latest: cleanLatestVersion,
-            hasUpdate: parseInt(cleanLatestVersion) > parseInt(cleanCurrentVersion),
-            currentFormatted: formatVersion(cleanCurrentVersion),
-            latestFormatted: formatVersion(cleanLatestVersion)
-        };
-    } catch (error) {
-        console.error('版本检测出错:', error);
-        throw error;
+    const currentResponse = await fetchWithTimeout('/VERSION.txt', 4000);
+    if (!currentResponse.ok) {
+        throw new Error('获取当前版本失败');
     }
+    const cleanCurrentVersion = (await currentResponse.text()).trim();
+    if (!/^\d{12}$/.test(cleanCurrentVersion)) {
+        throw new Error('当前版本格式无效');
+    }
+
+    // 最新版本检测不到时只显示当前版本，不再报“检测失败”
+    const cleanLatestVersion = await fetchLatestVersion();
+    return {
+        current: cleanCurrentVersion,
+        latest: cleanLatestVersion,
+        hasUpdate: !!cleanLatestVersion &&
+            parseInt(cleanLatestVersion, 10) > parseInt(cleanCurrentVersion, 10),
+        latestUnknown: !cleanLatestVersion,
+        currentFormatted: formatVersion(cleanCurrentVersion),
+        latestFormatted: cleanLatestVersion ? formatVersion(cleanLatestVersion) : null
+    };
 }
 
 // 格式化版本号为可读形式 (yyyyMMddhhmm -> yyyy-MM-dd hh:mm)
@@ -152,6 +179,10 @@ function addVersionInfoToFooter() {
                     });
                 }
             }, 100);
+        } else if (result.latestUnknown) {
+            // 暂时检测不到最新版本时只显示当前版本
+            versionElement.innerHTML = `版本: ${result.currentFormatted}`;
+            versionElement.title = '暂时无法检测更新';
         } else {
             // 如果没有更新，显示当前版本为最新版本
             versionElement.innerHTML = `版本: ${result.currentFormatted} <span class="text-green-500">(最新版本)</span>`;
