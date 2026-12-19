@@ -410,6 +410,9 @@ function fetchDoubanTags() {
 function renderRecommend(tag, pageLimit, pageStart) {
     const container = document.getElementById("douban-results");
     if (!container) return;
+    const requestKey = `${doubanMovieTvCurrentSwitch}:${tag}:${pageStart}`;
+    if (container.dataset.loadingKey === requestKey) return;
+    container.dataset.loadingKey = requestKey;
 
     const loadingOverlayHTML = `
         <div class="absolute inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-10">
@@ -428,9 +431,11 @@ function renderRecommend(tag, pageLimit, pageStart) {
     // 使用通用请求函数
     fetchDoubanData(target)
         .then(data => {
+            delete container.dataset.loadingKey;
             renderDoubanCards(data, container);
         })
         .catch(error => {
+            delete container.dataset.loadingKey;
             console.error("获取豆瓣数据失败：", error);
             container.innerHTML = `
                 <div class="col-span-full text-center py-8">
@@ -480,7 +485,7 @@ async function fetchDoubanData(url) {
 
     // 主通道：站内代理。401 时清掉可能过期的鉴权哈希后重试一次。
     let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
         try {
             const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
                 ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(url))
@@ -494,38 +499,37 @@ async function fetchDoubanData(url) {
             if (e.status === 401 && window.ProxyAuth?.clearAuthCache) {
                 window.ProxyAuth.clearAuthCache();
             }
-            if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+            if (attempt < 1) await new Promise(r => setTimeout(r, 800));
         }
     }
 
-    // 备用通道：多个公共代理依次尝试（allorigins 经常 522，不能只靠它一个）
+    // 备用通道：多个公共代理并行竞速，哪个先成功用哪个（allorigins 经常 522，不能串行等）
     const fallbacks = [
         `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
         `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
         `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`
     ];
-    for (const fallbackUrl of fallbacks) {
-        try {
+    try {
+        const data = await Promise.any(fallbacks.map(async (fallbackUrl) => {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 8000);
-            let data;
             try {
                 const response = await fetch(fallbackUrl, { signal: controller.signal });
                 if (!response.ok) throw new Error(`备用API请求失败! 状态: ${response.status}`);
-                data = await response.json();
+                let data = await response.json();
+                if (data && typeof data.contents === 'string') {
+                    data = JSON.parse(data.contents);
+                }
+                return validate(data);
             } finally {
                 clearTimeout(timeoutId);
             }
-            if (data && typeof data.contents === 'string') {
-                data = JSON.parse(data.contents);
-            }
-            validate(data);
-            writeCache(data);
-            return data;
-        } catch (fallbackErr) {
-            lastErr = fallbackErr;
-            console.error('豆瓣 API 备用请求失败：', fallbackUrl, fallbackErr);
-        }
+        }));
+        writeCache(data);
+        return data;
+    } catch (fallbackErr) {
+        lastErr = fallbackErr;
+        console.error('豆瓣 API 备用请求全部失败：', fallbackErr);
     }
 
     // 全部失败时用 30 分钟内的缓存兜底，避免首页直接报错

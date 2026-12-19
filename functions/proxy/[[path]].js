@@ -270,7 +270,18 @@ export async function onRequest(context) {
                     attemptHeaders.set('Cookie', `bid=${bid}; ll="108288"`);
                 }
                 logDebug(`开始直接请求 (第 ${attempt + 1} 次): ${targetUrl}`);
-                response = await fetch(targetUrl, { headers: attemptHeaders, redirect: 'follow' });
+                try {
+                    response = await fetch(targetUrl, { headers: attemptHeaders, redirect: 'follow', signal: AbortSignal.timeout(isDoubanTarget ? 6000 : 20000) });
+                } catch (fetchError) {
+                    // 超时/网络错误也要重试，不能一次失败就放弃
+                    logDebug(`请求异常: ${fetchError.message} - ${targetUrl}`);
+                    lastError = fetchError;
+                    response = null;
+                    if (attempt < maxAttempts - 1) {
+                        await new Promise(r => setTimeout(r, 600 * (attempt + 1)));
+                    }
+                    continue;
+                }
                 if (response.ok) break;
                 const errorBody = await response.text().catch(() => '');
                 logDebug(`请求失败: ${response.status} ${response.statusText} - ${targetUrl}`);
