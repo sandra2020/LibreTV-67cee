@@ -483,6 +483,19 @@ async function fetchDoubanData(url) {
         }
     };
 
+    // 首选通道：站内 /api/douban（服务端直连豆瓣 + 边缘缓存，不依赖代理鉴权）
+    try {
+        const params = new URL(url).searchParams;
+        const apiUrl = `/api/douban?type=${encodeURIComponent(params.get('type') || 'movie')}` +
+            `&tag=${encodeURIComponent(params.get('tag') || '热门')}` +
+            `&start=${encodeURIComponent(params.get('page_start') || '0')}`;
+        const data = await fetchJson(apiUrl);
+        writeCache(data);
+        return data;
+    } catch (e) {
+        console.error('豆瓣 API 请求失败（站内接口）：', e);
+    }
+
     // 主通道：站内代理。401 时清掉可能过期的鉴权哈希后重试一次。
     let lastErr = null;
     for (let attempt = 0; attempt < 2; attempt++) {
