@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
@@ -11,8 +11,9 @@ import { EmptyState } from './states';
 
 /**
  * 首页动态内容：按当前所选采集站接口展示最新更新与分类分区。
+ * 分区名做成顶部标签，点击只显示该标签内容，默认最新更新；/api/home 一次取回全部分区，前端切换不重新请求。
  * 展示样式与豆瓣推荐区一致：竖版海报网格（3/4/6/8 列）、右上角角标、标题在海报下方。
- * 切换所选源后 queryKey 变化自动刷新；单源失败只在本区给空状态+重试，不影响整页。
+ * 切换所选源后 queryKey 变化自动刷新并回到默认标签；单源失败只在本区给空状态+重试，不影响整页。
  */
 export function SourceHome({
   source,
@@ -22,6 +23,11 @@ export function SourceHome({
   onOpen: (item: SearchResultItem) => void;
 }) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const [activeTitle, setActiveTitle] = useState<string | null>(null);
+  // 切换所选源后回到默认标签（最新更新）
+  useEffect(() => {
+    setActiveTitle(null);
+  }, [source.key, source.url]);
   const query = useQuery({
     queryKey: ['source-home', source.key, source.url, yellowFilter],
     queryFn: ({ signal }) => api.home(source, yellowFilter, signal),
@@ -55,23 +61,38 @@ export function SourceHome({
     );
   }
 
+  const sections = query.data.sections;
+  const active = sections.find((s) => s.title === activeTitle) ?? sections[0];
+
   return (
     <div className="mb-10">
-      {query.data.sections.map((section) => (
-        <section key={section.title} aria-label={section.title} className="mb-8">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-base font-semibold text-content">
-              {section.title}
-              <span className="ml-2 text-xs font-normal text-faint">{source.name}</span>
-            </h2>
-          </div>
+      <div className="flex flex-wrap items-center gap-1.5 mb-4" role="tablist" aria-label="源站内容分类">
+        {sections.map((section) => (
+          <button
+            key={section.title}
+            role="tab"
+            aria-selected={section.title === active?.title}
+            className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+              section.title === active?.title
+                ? 'bg-accent text-on-accent'
+                : 'bg-chip text-muted hover:text-content hover:bg-hover'
+            }`}
+            onClick={() => setActiveTitle(section.title)}
+          >
+            {section.title}
+          </button>
+        ))}
+        <span className="ml-1 text-xs text-faint">{source.name}</span>
+      </div>
+      {active && (
+        <section aria-label={active.title}>
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-            {section.items.map((item) => (
+            {active.items.map((item) => (
               <PosterCard key={`${item.sourceKey}_${item.vodId}`} item={item} onClick={() => onOpen(item)} />
             ))}
           </div>
         </section>
-      ))}
+      )}
     </div>
   );
 }
