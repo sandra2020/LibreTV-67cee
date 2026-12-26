@@ -82,6 +82,7 @@ let currentVideoTitle = '';
 let currentEpisodeIndex = 0;
 let art = null; // 用于 ArtPlayer 实例
 let currentHls = null; // 跟踪当前HLS实例
+let stallWatchdogTimer = null; // 卡转圈看门狗计时器
 let currentEpisodes = [];
 let episodesReversed = false;
 let autoplayEnabled = true; // 默认开启自动连播
@@ -421,13 +422,20 @@ function initPlayer(videoUrl) {
         maxMaxBufferLength: 120,
         maxBufferSize: 30 * 1000 * 1000,
         maxBufferHole: 0.5,
+        fragLoadingTimeOut: 15000,
         fragLoadingMaxRetry: 6,
         fragLoadingMaxRetryTimeout: 64000,
         fragLoadingRetryDelay: 1000,
+        manifestLoadingTimeOut: 10000,
         manifestLoadingMaxRetry: 3,
         manifestLoadingRetryDelay: 1000,
+        levelLoadingTimeOut: 10000,
         levelLoadingMaxRetry: 4,
         levelLoadingRetryDelay: 1000,
+        // 广告段剔除后段边界可能出现时间轴小洞：让 hls.js 自动小步跳过卡点
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 10,
+        highBufferWatchdogPeriod: 2,
         startLevel: -1,
         abrEwmaDefaultEstimate: 500000,
         abrBandWidthFactor: 0.95,
@@ -500,9 +508,57 @@ function initPlayer(videoUrl) {
                 // 监听视频播放事件
                 video.addEventListener('playing', function () {
                     playbackStarted = true;
+                    stallRecoverStep = 0;
+                    lastProgressAt = Date.now();
                     document.getElementById('player-loading').style.display = 'none';
                     document.getElementById('error').style.display = 'none';
                 });
+
+                // 缓冲/卡顿时显示转圈，与真实状态同步（playing 时隐藏）
+                ['waiting', 'stalled'].forEach(function (evt) {
+                    video.addEventListener(evt, function () {
+                        if (!video.paused && !video.ended) {
+                            document.getElementById('player-loading').style.display = 'block';
+                        }
+                    });
+                });
+
+                // 卡转圈看门狗：播放中 currentTime 长时间无进展时逐级恢复
+                // 1) 小步 seek 跳过坏点/时间轴小洞 2) 重新加载分片 3) 媒体错误恢复+跳 1 秒
+                let lastProgressTime = -1;
+                let lastProgressAt = Date.now();
+                let stallRecoverStep = 0;
+                video.addEventListener('timeupdate', function () {
+                    if (Math.abs(video.currentTime - lastProgressTime) > 0.05) {
+                        lastProgressTime = video.currentTime;
+                        lastProgressAt = Date.now();
+                        if (video.readyState >= 3) stallRecoverStep = 0;
+                    }
+                });
+                if (stallWatchdogTimer) clearInterval(stallWatchdogTimer);
+                stallWatchdogTimer = setInterval(function () {
+                    if (currentHls !== hls) { clearInterval(stallWatchdogTimer); return; }
+                    if (video.paused || video.ended || video.seeking) {
+                        lastProgressAt = Date.now();
+                        return;
+                    }
+                    if (Date.now() - lastProgressAt < 8000) return;
+                    lastProgressAt = Date.now();
+                    stallRecoverStep++;
+                    try {
+                        if (stallRecoverStep === 1) {
+                            video.currentTime += 0.3;
+                        } else if (stallRecoverStep === 2) {
+                            hls.startLoad(video.currentTime);
+                            video.currentTime += 0.5;
+                        } else {
+                            hls.recoverMediaError();
+                            video.currentTime += 1;
+                            stallRecoverStep = 0;
+                        }
+                        video.play().catch(function () {});
+                    } catch (e) {}
+                }, 2000);
 
                 // 监听视频进度事件
                 video.addEventListener('timeupdate', function () {
@@ -537,6 +593,14 @@ function initPlayer(videoUrl) {
                 hls.on(Hls.Events.ERROR, function (event, data) {
                     // 增加错误计数
                     errorCount++;
+
+                    // 非致命卡顿（段边界时间轴小洞等）：小步 seek 跳过坏点
+                    if (!data.fatal && (data.details === 'bufferStalledError' || data.details === 'bufferSeekOverHole')) {
+                        if (!video.paused && !video.ended && !video.seeking) {
+                            try { video.currentTime += 0.3; } catch (e) {}
+                        }
+                        return;
+                    }
 
                     // 处理bufferAppendError
                     if (data.details === 'bufferAppendError') {
@@ -583,7 +647,10 @@ function initPlayer(videoUrl) {
                 // 监听分段加载事件
                 hls.on(Hls.Events.FRAG_LOADED, function () {
                     fatalRecoveryCount = 0;
-                    document.getElementById('player-loading').style.display = 'none';
+                    // 分片下完不等于在播：卡顿时保留转圈，playing 事件负责隐藏
+                    if (!video.paused && video.readyState >= 3) {
+                        document.getElementById('player-loading').style.display = 'none';
+                    }
                 });
 
                 // 监听级别加载事件
