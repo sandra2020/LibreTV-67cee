@@ -68,13 +68,73 @@ function mergeLatest(groups: TimedItem[][], limit: number): SearchResultItem[] {
     .map(({ item }) => item);
 }
 
+function pageCountOf(data: unknown): number {
+  const n = Number((data as { pagecount?: unknown }).pagecount);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+}
+
+function parseClasses(listData: unknown): CmsClass[] {
+  const rawClass = (listData as { class?: unknown }).class;
+  return (Array.isArray(rawClass) ? rawClass : [])
+    .map((c) => {
+      const row = c as Record<string, unknown>;
+      return {
+        type_id: Number(row.type_id),
+        type_pid: Number(row.type_pid ?? 0),
+        type_name: String(row.type_name ?? ''),
+      };
+    })
+    .filter((c) => Number.isFinite(c.type_id) && c.type_name);
+}
+
+/** 取某个一级分类第 page 页：并行取至多 3 个二级分类的同页，合并按更新时间排序取 16 条 */
+async function fetchCategorySection(
+  base: string,
+  source: SourceConfig,
+  classes: CmsClass[],
+  cat: CmsClass,
+  page: number,
+  filterAdult: boolean
+): Promise<HomeSection | null> {
+  const subs = classes
+    .filter(
+      (c) =>
+        c.type_pid === cat.type_id &&
+        !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name))
+    )
+    .slice(0, MAX_SUBCATEGORIES);
+  const typeIds = subs.length > 0 ? subs.map((c) => c.type_id) : [cat.type_id];
+  const results = await Promise.all(
+    typeIds.map(async (tid) => {
+      try {
+        const data = await fetchCms(base, `ac=detail&t=${tid}&pg=${page}`);
+        return { groups: toTimedItems(data, source), pageCount: pageCountOf(data) };
+      } catch {
+        return { groups: [] as TimedItem[], pageCount: 1 };
+      }
+    })
+  );
+  const items = filterAdultResults(
+    mergeLatest(results.map((r) => r.groups), SECTION_ITEM_LIMIT),
+    filterAdult
+  );
+  if (items.length === 0 && page === 1) return null;
+  return {
+    key: `cat:${cat.type_id}`,
+    title: cat.type_name,
+    items,
+    page,
+    pageCount: Math.max(...results.map((r) => r.pageCount)),
+  };
+}
+
 export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
-  let body: { source?: SourceConfig; filterAdult?: boolean };
+  let body: { source?: SourceConfig; filterAdult?: boolean; section?: string; page?: number };
   try {
-    body = (await req.json()) as { source?: SourceConfig; filterAdult?: boolean };
+    body = (await req.json()) as typeof body;
   } catch {
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
@@ -85,7 +145,9 @@ export async function POST(req: Request) {
   const filterAdult = body.filterAdult !== false;
   const base = source.url.replace(/\/+$/, '');
 
-  const cacheKey = `home:${base}:${filterAdult ? 1 : 0}`;
+  const sectionKey = typeof body.section === 'string' ? body.section : '';
+  const page = Math.min(10000, Math.max(1, Math.floor(Number(body.page) || 1)));
+  const cacheKey = `home:${base}:${filterAdult ? 1 : 0}:${sectionKey}:${sectionKey ? page : 1}`;
   const cached = getCache<HomeResponse>(cacheKey);
   if (cached) return NextResponse.json(cached);
 
@@ -95,29 +157,49 @@ export async function POST(req: Request) {
   }
 
   try {
+    // 分页请求：只取当前标签一页（最新更新 1 个子请求，分类至多 1+3 个）
+    if (sectionKey) {
+      let section: HomeSection | null = null;
+      if (sectionKey === 'latest') {
+        const data = await fetchCms(base, `ac=detail&pg=${page}`);
+        const items = filterAdultResults(
+          mergeLatest([toTimedItems(data, source)], SECTION_ITEM_LIMIT),
+          filterAdult
+        );
+        section = { key: 'latest', title: '最新更新', items, page, pageCount: pageCountOf(data) };
+      } else if (sectionKey.startsWith('cat:')) {
+        const catId = Number(sectionKey.slice(4));
+        const classes = parseClasses(await fetchCms(base, 'ac=list&pg=1'));
+        const cat = classes.find((c) => c.type_id === catId && c.type_pid === 0);
+        if (!cat) {
+          return NextResponse.json({ error: '分类不存在' }, { status: 400 });
+        }
+        section = await fetchCategorySection(base, source, classes, cat, page, filterAdult);
+      } else {
+        return NextResponse.json({ error: '无效的分区' }, { status: 400 });
+      }
+      if (!section) {
+        return NextResponse.json({ error: '该分区暂无内容' }, { status: 502 });
+      }
+      const result: HomeResponse = { sourceName: source.name, sections: [section] };
+      setCache(cacheKey, result, HOME_CACHE_TTL);
+      return NextResponse.json(result);
+    }
+
     const [listData, latestData] = await Promise.all([
       fetchCms(base, 'ac=list&pg=1'),
       fetchCms(base, 'ac=detail&pg=1'),
     ]);
 
-    const rawClass = (listData as { class?: unknown }).class;
-    const classes: CmsClass[] = (Array.isArray(rawClass) ? rawClass : [])
-      .map((c) => {
-        const row = c as Record<string, unknown>;
-        return {
-          type_id: Number(row.type_id),
-          type_pid: Number(row.type_pid ?? 0),
-          type_name: String(row.type_name ?? ''),
-        };
-      })
-      .filter((c) => Number.isFinite(c.type_id) && c.type_name);
+    const classes = parseClasses(listData);
 
     const sections: HomeSection[] = [];
     const latest = filterAdultResults(
       mergeLatest([toTimedItems(latestData, source)], SECTION_ITEM_LIMIT),
       filterAdult
     );
-    if (latest.length > 0) sections.push({ title: '最新更新', items: latest });
+    if (latest.length > 0)
+      sections.push({ key: 'latest', title: '最新更新', items: latest, page: 1, pageCount: pageCountOf(latestData) });
 
     const topCategories = classes
       .filter((c) => c.type_pid === 0 && !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)))
@@ -133,27 +215,7 @@ export async function POST(req: Request) {
       .slice(0, MAX_SECTIONS);
 
     const categorySections = await Promise.all(
-      topCategories.map(async (cat): Promise<HomeSection | null> => {
-        const subs = classes
-          .filter(
-            (c) =>
-              c.type_pid === cat.type_id &&
-              !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name))
-          )
-          .slice(0, MAX_SUBCATEGORIES);
-        const typeIds = subs.length > 0 ? subs.map((c) => c.type_id) : [cat.type_id];
-        const groups = await Promise.all(
-          typeIds.map(async (tid) => {
-            try {
-              return toTimedItems(await fetchCms(base, `ac=detail&t=${tid}&pg=1`), source);
-            } catch {
-              return [];
-            }
-          })
-        );
-        const items = filterAdultResults(mergeLatest(groups, SECTION_ITEM_LIMIT), filterAdult);
-        return items.length > 0 ? { title: cat.type_name, items } : null;
-      })
+      topCategories.map((cat) => fetchCategorySection(base, source, classes, cat, 1, filterAdult))
     );
     sections.push(...categorySections.filter((s): s is HomeSection => s !== null));
 

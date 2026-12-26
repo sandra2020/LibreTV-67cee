@@ -27,9 +27,11 @@ export function SourceHome({
 }) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const [activeTitle, setActiveTitle] = useState<string | null>(null);
-  // 切换所选源后回到默认标签（最新更新）
+  const [page, setPage] = useState(1);
+  // 切换所选源后回到默认标签（最新更新）第 1 页
   useEffect(() => {
     setActiveTitle(null);
+    setPage(1);
   }, [source.key, source.url]);
   const query = useQuery({
     queryKey: ['source-home', source.key, source.url, yellowFilter],
@@ -37,6 +39,20 @@ export function SourceHome({
     staleTime: 300_000,
     retry: false,
   });
+
+  const sections = query.data?.sections ?? [];
+  const active = sections.find((s) => s.title === activeTitle) ?? sections[0];
+  // 翻页只取当前标签一页；第 1 页用首屏数据不重复请求
+  const pageQuery = useQuery({
+    queryKey: ['source-home-page', source.key, source.url, yellowFilter, active?.key, page],
+    queryFn: ({ signal }) => api.home(source, yellowFilter, signal, active?.key, page),
+    enabled: page > 1 && Boolean(active?.key),
+    staleTime: 300_000,
+    retry: false,
+  });
+  const pagedSection = page > 1 ? pageQuery.data?.sections[0] : undefined;
+  const displayItems = page === 1 ? (active?.items ?? []) : (pagedSection?.items ?? []);
+  const pageCount = pagedSection?.pageCount ?? active?.pageCount ?? 1;
 
   if (query.isPending) {
     return (
@@ -70,9 +86,6 @@ export function SourceHome({
     return <>{fallback}</>;
   }
 
-  const sections = query.data.sections;
-  const active = sections.find((s) => s.title === activeTitle) ?? sections[0];
-
   return (
     <div className="mb-10">
       <div className="flex flex-wrap items-center gap-1.5 mb-4" role="tablist" aria-label="源站内容分类">
@@ -86,7 +99,7 @@ export function SourceHome({
                 ? 'bg-accent text-on-accent'
                 : 'bg-chip text-muted hover:text-content hover:bg-hover'
             }`}
-            onClick={() => setActiveTitle(section.title)}
+            onClick={() => { setActiveTitle(section.title); setPage(1); }}
           >
             {section.title}
           </button>
@@ -95,14 +108,77 @@ export function SourceHome({
       </div>
       {active && (
         <section aria-label={active.title}>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-            {active.items.map((item) => (
-              <PosterCard key={`${item.sourceKey}_${item.vodId}`} item={item} onClick={() => onOpen(item)} />
-            ))}
-          </div>
+          {page > 1 && pageQuery.isPending ? (
+            <GridSkeleton />
+          ) : page > 1 && pageQuery.isError ? (
+            <div className="text-center text-sm text-faint py-8">
+              第 {page} 页加载失败
+              <button className="btn-ghost btn-sm ml-2" onClick={() => void pageQuery.refetch()}>
+                重试
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+              {displayItems.map((item) => (
+                <PosterCard key={`${item.sourceKey}_${item.vodId}`} item={item} onClick={() => onOpen(item)} />
+              ))}
+            </div>
+          )}
+          {pageCount > 1 && (
+            <Pager page={page} pageCount={pageCount} onChange={setPage} />
+          )}
         </section>
       )}
     </div>
+  );
+}
+
+function Pager({
+  page,
+  pageCount,
+  onChange,
+}: {
+  page: number;
+  pageCount: number;
+  onChange: (page: number) => void;
+}) {
+  const windowPages = [page - 1, page, page + 1].filter((n) => n > 1 && n < pageCount);
+  const btn = (n: number) => (
+    <button
+      key={n}
+      aria-current={n === page ? 'page' : undefined}
+      className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+        n === page ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
+      }`}
+      onClick={() => onChange(n)}
+    >
+      {n}
+    </button>
+  );
+  return (
+    <nav aria-label="分页" className="flex items-center justify-end gap-1.5 mt-4">
+      <button
+        className="px-2.5 py-1 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover transition-colors disabled:opacity-40 disabled:pointer-events-none"
+        disabled={page <= 1}
+        onClick={() => onChange(page - 1)}
+      >
+        上一页
+      </button>
+      {btn(1)}
+      {windowPages[0] > 2 && <span className="text-xs text-faint px-0.5">…</span>}
+      {windowPages.map(btn)}
+      {windowPages[windowPages.length - 1] < pageCount - 1 && (
+        <span className="text-xs text-faint px-0.5">…</span>
+      )}
+      {btn(pageCount)}
+      <button
+        className="px-2.5 py-1 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover transition-colors disabled:opacity-40 disabled:pointer-events-none"
+        disabled={page >= pageCount}
+        onClick={() => onChange(page + 1)}
+      >
+        下一页
+      </button>
+    </nav>
   );
 }
 

@@ -197,11 +197,17 @@ export const api = {
   },
 
   /** 首页动态内容：当前所选采集站的最新更新与分类分区 */
-  home: (source: SourceConfig, filterAdult: boolean, signal?: AbortSignal) =>
+  home: (
+    source: SourceConfig,
+    filterAdult: boolean,
+    signal?: AbortSignal,
+    section?: string,
+    page?: number
+  ) =>
     request<HomeResponse>('/api/home', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, filterAdult }),
+      body: JSON.stringify({ source, filterAdult, section, page }),
       signal,
     }),
 

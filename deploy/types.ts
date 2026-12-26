@@ -116,8 +116,12 @@ export interface SearchResponse {
 
 /** /api/home：当前所选采集站的首页动态内容（最新更新 + 分类分区） */
 export interface HomeSection {
+  /** 分区标识：latest 或 cat:<一级分类id>，分页请求用 */
+  key: string;
   title: string;
   items: SearchResultItem[];
+  page: number;
+  pageCount: number;
 }
 
 export interface HomeResponse {
