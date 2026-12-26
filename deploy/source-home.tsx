@@ -15,12 +15,17 @@ import { EmptyState } from './states';
  * 展示样式与豆瓣推荐区一致：竖版海报网格（3/4/6/8 列）、右上角角标、标题在海报下方。
  * 切换所选源后 queryKey 变化自动刷新并回到默认标签；单源失败只在本区给空状态+重试，不影响整页。
  */
+export type SourceHomeDataState = 'loading' | 'has' | 'empty';
+
 export function SourceHome({
   source,
   onOpen,
+  onDataState,
 }: {
   source: SourceConfig;
   onOpen: (item: SearchResultItem) => void;
+  /** 采集接口数据状态：has=任一分区非空（隐藏豆瓣推荐），empty=失败/全空（豆瓣兜底），loading=未定（豆瓣不闪现） */
+  onDataState?: (state: SourceHomeDataState) => void;
 }) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const [activeTitle, setActiveTitle] = useState<string | null>(null);
@@ -34,6 +39,15 @@ export function SourceHome({
     staleTime: 300_000,
     retry: false,
   });
+
+  const dataState: SourceHomeDataState = query.isPending
+    ? 'loading'
+    : query.isError || !query.data || query.data.sections.every((s) => s.items.length === 0)
+      ? 'empty'
+      : 'has';
+  useEffect(() => {
+    onDataState?.(dataState);
+  }, [dataState, onDataState]);
 
   if (query.isPending) {
     return (
