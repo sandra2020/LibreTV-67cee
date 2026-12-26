@@ -812,7 +812,7 @@ class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
 // 段内 EXT-X-KEY / EXT-X-MAP 保留，避免误删正片复用的解密/初始化配置。
 function filterAdsFromM3U8(m3u8Content, strictMode = false) {
     if (!m3u8Content) return '';
-    return stripLeadingDisc(stripLeadAdGroup(stripInterstitialAdGroups(stripForeignAdGroups(stripMarkedAdGroups(m3u8Content)))));
+    return stripLeadingDisc(stripLeadAdGroup(stripOutlierAdGroups(stripInterstitialAdGroups(stripForeignAdGroups(stripMarkedAdGroups(m3u8Content))))));
 }
 
 function _isDiscLine(l) { return l.trim() === '#EXT-X-DISCONTINUITY'; }
@@ -902,6 +902,41 @@ function stripInterstitialAdGroups(content) {
         if (!prev || prev.seconds < 120) return false;
         return !next || next.count === 0 || next.seconds >= 120;
     });
+}
+
+
+// 3b. 离群短段（非凡等源）：广告被 DISCONTINUITY 夹成一小块（约 4-8 片、十几秒），
+// 与正片同目录、无 URL 特征，且正片段可能不足 120s 使规则 3 漏判。
+// 以各段时长中位数为基准：中位数 ≥45s 时，明显短于中位数（≤中位数/2.5 且 ≤45s、
+// ≤12 片）的中插/片尾段判定为广告；连续多个短段合并判定（广告内含 DISCONTINUITY）。
+// 均匀分组封装（如意每组约 5 片/20s）中位数小，不触发，防误杀。
+function stripOutlierAdGroups(content) {
+    if (!content) return '';
+    const lines = content.split('\n');
+    const groups = _scanAdGroups(lines);
+    const secs = groups.filter(g => g.count > 0).map(g => g.seconds).sort((a, b) => a - b);
+    if (secs.length < 3) return content;
+    const median = secs[Math.floor(secs.length / 2)];
+    if (median < 45) return content;
+    const isShort = g => g.count > 0 && g.count <= 12 && g.seconds > 0 &&
+        g.seconds <= 45 && g.seconds <= median / 2.5;
+    const dropKeys = new Set();
+    let k = 1;
+    while (k < groups.length) {
+        if (!isShort(groups[k])) { k += 1; continue; }
+        let j = k, total = 0;
+        while (j < groups.length && isShort(groups[j])) { total += groups[j].seconds; j += 1; }
+        const prev = groups[k - 1];
+        const next = groups[j];
+        const prevLong = prev && prev.seconds >= median / 2;
+        const nextLong = !next || next.count === 0 || next.seconds >= median / 2;
+        if (prevLong && nextLong && total <= 60) {
+            for (let t = k; t < j; t++) dropKeys.add(t);
+        }
+        k = j;
+    }
+    if (!dropKeys.size) return content;
+    return _dropGroups(lines, groups, (g, idx) => dropKeys.has(idx));
 }
 
 // 4. 片头插入段（保守判定，与 v2 一致）
