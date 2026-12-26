@@ -462,7 +462,7 @@ function updateSelectedApiCount() {
 
 // 全选或取消全选API
 function selectAllAPIs(selectAll = true, group = false) {
-    // group: false=全部, true/'normal'=仅普通资源, 'adult'=仅成人资源（组外保持原勾选）
+    // group: false=全部, 'adult'=仅成人资源（组外保持原勾选）
     const checkboxes = document.querySelectorAll('#apiCheckboxes input[type="checkbox"]');
 
     checkboxes.forEach(checkbox => {
@@ -472,10 +472,7 @@ function selectAllAPIs(selectAll = true, group = false) {
             checkbox.checked = false;
             return;
         }
-        if (group === true || group === 'normal') {
-            if (!isAdult) checkbox.checked = selectAll;
-            else if (selectAll) checkbox.checked = false;
-        } else if (group === 'adult') {
+        if (group === 'adult') {
             if (isAdult) checkbox.checked = selectAll;
             else if (selectAll) checkbox.checked = false;
         } else {
