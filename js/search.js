@@ -1,4 +1,32 @@
+// 成人资源可见状态：默认隐藏，连续点击"数据源设置"5次显示（见 app.js），状态存 localStorage
+const ADULT_VISIBLE_STORAGE_KEY = 'adultContentVisible';
+function isAdultContentVisible() {
+    try {
+        return localStorage.getItem(ADULT_VISIBLE_STORAGE_KEY) === 'true';
+    } catch (e) {
+        return false;
+    }
+}
+// 判断某个数据源 id 是否为成人源（内置 api.adult / 自定义 isAdult）
+function isAdultApiId(apiId) {
+    if (!apiId) return false;
+    if (apiId.startsWith('custom_')) {
+        try {
+            const list = (typeof customAPIs !== 'undefined' && Array.isArray(customAPIs))
+                ? customAPIs
+                : JSON.parse(localStorage.getItem('customAPIs') || '[]');
+            const c = list[parseInt(apiId.slice(7))];
+            return !!(c && c.isAdult);
+        } catch (e) {
+            return false;
+        }
+    }
+    return !!(typeof API_SITES !== 'undefined' && API_SITES[apiId] && API_SITES[apiId].adult);
+}
+
 async function searchByAPIAndKeyWord(apiId, query) {
+    // 成人资源隐藏时，成人源不参与任何搜索（首页搜索与播放页换源均走这里）
+    if (!isAdultContentVisible() && isAdultApiId(apiId)) return [];
     try {
         let apiUrl, apiName, apiBaseUrl;
         

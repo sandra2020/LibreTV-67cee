@@ -11,6 +11,82 @@ let currentVideoTitle = '';
 // 全局变量用于倒序状态
 let episodesReversed = false;
 
+// ===== 成人资源隐藏/显示 =====
+// 默认隐藏；连续点击"数据源设置"5次显示；显示后点"隐藏成人资源"按钮重新隐藏。
+// 状态存 localStorage（adultContentVisible），刷新后保持上次状态。
+// isAdultContentVisible / isAdultApiId 定义在 search.js（播放页也加载）。
+function applyAdultVisibility() {
+    const visible = isAdultContentVisible();
+
+    const adultdiv = document.getElementById('adultdiv');
+    if (adultdiv) adultdiv.style.display = visible ? '' : 'none';
+
+    ['selectAllAdultBtn', 'adultCountWrap', 'hideAdultBtn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', !visible);
+    });
+    ['customApiAdultRow', 'yellowFilterRow'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = visible ? '' : 'none';
+    });
+
+    if (!visible) {
+        // 取消勾选所有成人源，并从已选列表中剔除（搜索范围不含成人源）
+        document.querySelectorAll('#apiCheckboxes .api-adult:checked, #customApisList .api-adult:checked')
+            .forEach(cb => { cb.checked = false; });
+        const pruned = selectedAPIs.filter(id => !isAdultApiId(id));
+        if (pruned.length !== selectedAPIs.length) {
+            selectedAPIs = pruned;
+            localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs));
+        }
+        // 隐藏状态下强制启用黄色内容过滤（搜索结果不含成人分类）
+        localStorage.setItem('yellowFilterEnabled', 'true');
+        const yellowFilterToggle = document.getElementById('yellowFilterToggle');
+        if (yellowFilterToggle) {
+            yellowFilterToggle.checked = true;
+            yellowFilterToggle.disabled = false;
+        }
+        const isAdultInput = document.getElementById('customApiIsAdult');
+        if (isAdultInput) isAdultInput.checked = false;
+    }
+
+    renderCustomAPIsList();
+    updateSelectedApiCount();
+    checkAdultAPIsSelected();
+}
+
+function setAdultContentVisible(visible) {
+    try {
+        localStorage.setItem(ADULT_VISIBLE_STORAGE_KEY, visible ? 'true' : 'false');
+    } catch (e) { /* localStorage 不可用时仅本次生效 */ }
+    applyAdultVisibility();
+    showToast(visible ? '成人资源已显示' : '成人资源已隐藏', visible ? 'success' : 'info');
+}
+
+// "隐藏成人资源"按钮
+function hideAdultContent() {
+    setAdultContentVisible(false);
+}
+
+// 连续点击"数据源设置"5次触发显示（间隔超过2秒重新计数）
+function setupAdultRevealTrigger() {
+    const label = document.getElementById('dataSourceSettingsLabel');
+    if (!label) return;
+    let clicks = 0;
+    let lastClickAt = 0;
+    label.addEventListener('click', function () {
+        if (isAdultContentVisible()) return;
+        const now = Date.now();
+        if (now - lastClickAt > 2000) clicks = 0;
+        lastClickAt = now;
+        clicks++;
+        if (clicks >= 5) {
+            clicks = 0;
+            setAdultContentVisible(true);
+        }
+    });
+}
+
 // 页面初始化
 document.addEventListener('DOMContentLoaded', function () {
     // 初始化API复选框
@@ -56,6 +132,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // 设置事件监听器
     setupEventListeners();
+
+    // 成人资源默认隐藏（或恢复上次状态）；绑定"数据源设置"五连点触发
+    applyAdultVisibility();
+    setupAdultRevealTrigger();
 
     // 初始检查成人API选中状态
     setTimeout(checkAdultAPIsSelected, 100);
@@ -163,7 +243,8 @@ function checkAdultAPIsSelected() {
     // 查找所有自定义成人API复选框
     const customApiCheckboxes = document.querySelectorAll('#customApisList .api-adult:checked');
 
-    const hasAdultSelected = adultBuiltinCheckboxes.length > 0 || customApiCheckboxes.length > 0;
+    const hasAdultSelected = isAdultContentVisible() &&
+        (adultBuiltinCheckboxes.length > 0 || customApiCheckboxes.length > 0);
 
     const yellowFilterToggle = document.getElementById('yellowFilterToggle');
     const yellowFilterContainer = yellowFilterToggle.closest('div').parentNode;
@@ -211,13 +292,16 @@ function renderCustomAPIsList() {
     const container = document.getElementById('customApisList');
     if (!container) return;
 
-    if (customAPIs.length === 0) {
+    // 成人资源隐藏时，成人自定义API不出现在列表中（保留原始索引）
+    const visibleCustomAPIs = customAPIs.filter(api => isAdultContentVisible() || !api.isAdult);
+    if (visibleCustomAPIs.length === 0) {
         container.innerHTML = '<p class="text-xs text-gray-500 text-center my-2">未添加自定义API</p>';
         return;
     }
 
     container.innerHTML = '';
     customAPIs.forEach((api, index) => {
+        if (api.isAdult && !isAdultContentVisible()) return;
         const apiItem = document.createElement('div');
         apiItem.className = 'flex items-center justify-between p-1 mb-1 bg-[#222] rounded';
         const textColorClass = api.isAdult ? 'text-pink-400' : 'text-white';
@@ -281,7 +365,8 @@ function updateCustomApi(index) {
     const name = nameInput.value.trim();
     let url = urlInput.value.trim();
     const detail = detailInput ? detailInput.value.trim() : '';
-    const isAdult = isAdultInput ? isAdultInput.checked : false;
+    // 成人资源隐藏时不能把自定义API标记为成人源
+    const isAdult = !!(isAdultContentVisible() && isAdultInput && isAdultInput.checked);
     if (!name || !url) {
         showToast('请输入API名称和链接', 'warning');
         return;
@@ -343,8 +428,9 @@ function updateSelectedAPIs() {
     const customApiCheckboxes = document.querySelectorAll('#customApisList input:checked');
     const customApiIndices = Array.from(customApiCheckboxes).map(input => 'custom_' + input.dataset.customIndex);
 
-    // 合并内置和自定义API
-    selectedAPIs = [...builtInApis, ...customApiIndices];
+    // 合并内置和自定义API（成人资源隐藏时成人源不进入已选列表）
+    selectedAPIs = [...builtInApis, ...customApiIndices]
+        .filter(id => isAdultContentVisible() || !isAdultApiId(id));
 
     // 保存到localStorage
     localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs));
@@ -355,10 +441,6 @@ function updateSelectedAPIs() {
 
 // 更新选中的API数量显示
 function updateSelectedApiCount() {
-    const countEl = document.getElementById('selectedApiCount');
-    if (countEl) {
-        countEl.textContent = selectedAPIs.length;
-    }
     let normal = 0, adult = 0;
     selectedAPIs.forEach(id => {
         if (id.startsWith('custom_')) {
@@ -371,6 +453,11 @@ function updateSelectedApiCount() {
     const aEl = document.getElementById('selectedAdultCount');
     if (nEl) nEl.textContent = normal;
     if (aEl) aEl.textContent = adult;
+    const countEl = document.getElementById('selectedApiCount');
+    if (countEl) {
+        // 成人资源隐藏时总数只计普通资源
+        countEl.textContent = isAdultContentVisible() ? selectedAPIs.length : normal;
+    }
 }
 
 // 全选或取消全选API
@@ -380,6 +467,11 @@ function selectAllAPIs(selectAll = true, group = false) {
 
     checkboxes.forEach(checkbox => {
         const isAdult = checkbox.classList.contains('api-adult');
+        // 成人资源隐藏时，成人源一律不勾选（全选也不例外）
+        if (isAdult && !isAdultContentVisible()) {
+            checkbox.checked = false;
+            return;
+        }
         if (group === true || group === 'normal') {
             if (!isAdult) checkbox.checked = selectAll;
             else if (selectAll) checkbox.checked = false;
@@ -428,7 +520,8 @@ function addCustomApi() {
     const name = nameInput.value.trim();
     let url = urlInput.value.trim();
     const detail = detailInput ? detailInput.value.trim() : '';
-    const isAdult = isAdultInput ? isAdultInput.checked : false;
+    // 成人资源隐藏时不能把自定义API标记为成人源
+    const isAdult = !!(isAdultContentVisible() && isAdultInput && isAdultInput.checked);
     if (!name || !url) {
         showToast('请输入API名称和链接', 'warning');
         return;
@@ -550,20 +643,8 @@ function setupEventListeners() {
     const yellowFilterToggle = document.getElementById('yellowFilterToggle');
     if (yellowFilterToggle) {
         yellowFilterToggle.addEventListener('change', function (e) {
+            // 成人源列表的显示/隐藏由成人资源可见状态统一控制，这里只保存过滤开关
             localStorage.setItem('yellowFilterEnabled', e.target.checked);
-
-            // 控制黄色内容接口的显示状态
-            const adultdiv = document.getElementById('adultdiv');
-            if (adultdiv) {
-                if (e.target.checked === true) {
-                    adultdiv.style.display = 'none';
-                } else if (e.target.checked === false) {
-                    adultdiv.style.display = ''
-                }
-            } else {
-                // 添加成人API列表
-                addAdultAPI();
-            }
         });
     }
 
@@ -669,7 +750,9 @@ async function search() {
         return;
     }
 
-    if (selectedAPIs.length === 0) {
+    // 成人资源隐藏时，成人源不参与搜索
+    const effectiveAPIs = selectedAPIs.filter(id => isAdultContentVisible() || !isAdultApiId(id));
+    if (effectiveAPIs.length === 0) {
         showToast('请至少选择一个API源', 'warning');
         return;
     }
@@ -682,7 +765,7 @@ async function search() {
 
         // 从所有选中的API源搜索
         let allResults = [];
-        const searchPromises = selectedAPIs.map(apiId => 
+        const searchPromises = effectiveAPIs.map(apiId =>
             searchByAPIAndKeyWord(apiId, query)
         );
 
@@ -702,6 +785,20 @@ async function search() {
             .filter(x => x.tier >= 0)
             .sort((x, y) => x.tier - y.tier)
             .map(x => x.item);
+
+        // 成人内容过滤：成人资源隐藏时强制过滤；显示时按黄色内容过滤开关
+        // 同时剔除成人源返回的结果（隐藏状态下双保险）
+        const yellowFilterEnabled = localStorage.getItem('yellowFilterEnabled') === 'true';
+        if (!isAdultContentVisible()) {
+            allResults = allResults.filter(item => !isAdultApiId(item.source_code || ''));
+        }
+        if (!isAdultContentVisible() || yellowFilterEnabled) {
+            const banned = ['伦理片', '福利', '里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒', 'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG', '网红主播', '色情片', '同性片', '福利视频', '福利片'];
+            allResults = allResults.filter(item => {
+                const typeName = item.type_name || '';
+                return !banned.some(keyword => typeName.includes(keyword));
+            });
+        }
 
         // 对搜索结果进行排序：相关性优先，其次按名称，名称相同时按接口源排序
         allResults.sort((a, b) => {
@@ -765,16 +862,6 @@ async function search() {
         } catch (e) {
             console.error('更新浏览器历史失败:', e);
             // 如果更新URL失败，继续执行搜索
-        }
-
-        // 处理搜索结果过滤：如果启用了黄色内容过滤，则过滤掉分类含有敏感内容的项目
-        const yellowFilterEnabled = localStorage.getItem('yellowFilterEnabled') === 'true';
-        if (yellowFilterEnabled) {
-            const banned = ['伦理片', '福利', '里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒', 'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG', '网红主播', '色情片', '同性片', '福利视频', '福利片'];
-            allResults = allResults.filter(item => {
-                const typeName = item.type_name || '';
-                return !banned.some(keyword => typeName.includes(keyword));
-            });
         }
 
         // 添加XSS保护，使用textContent和属性转义
@@ -1350,6 +1437,7 @@ async function exportConfig() {
         'selectedAPIs',
         'customAPIs',
         'yellowFilterEnabled',
+        'adultContentVisible',
         'adFilteringEnabled',
         'doubanEnabled',
         'hasInitializedDefaults'
