@@ -799,24 +799,165 @@ class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
     }
 }
 
-// 过滤可疑的广告内容
+// 过滤采集源插入的切片广告（片头/中插/片尾），移植自 LibreTV v2 的 m3u8 广告过滤并补充异源目录识别。
+// 旧实现只删除 #EXT-X-DISCONTINUITY 标记、不删广告分片，广告照常播放且时间轴被破坏；
+// 这里整段剔除广告分片，保留正片段之间的 DISCONTINUITY 边界。
+// 判定按可靠度依次：
+// 1. URL 特征段：段内全部分片命中 adjump/advert//ads/ 等广告路径特征；
+// 2. 异源目录段：段内分片目录与正片主目录完全不同且段短小（实测 360/ikun 中插广告
+//    来自另一日期/编号目录，如正片 /20250113/vzMvcjcO/… 广告 /20261216/6QMSajwo/…）；
+// 3. 长正片段之间的超短插入段（≤30s 且前后邻段 ≥120s），及长正片后的超短片尾段；
+// 4. 片头插入段（首分片前有 DISCONTINUITY、段 ≤90s/≤20 片、其后仍有分段，
+//    且与多分组均匀封装的正片首组可区分）。
+// 段内 EXT-X-KEY / EXT-X-MAP 保留，避免误删正片复用的解密/初始化配置。
 function filterAdsFromM3U8(m3u8Content, strictMode = false) {
     if (!m3u8Content) return '';
+    return stripLeadingDisc(stripLeadAdGroup(stripInterstitialAdGroups(stripForeignAdGroups(stripMarkedAdGroups(m3u8Content)))));
+}
 
-    // 按行分割M3U8内容
-    const lines = m3u8Content.split('\n');
-    const filteredLines = [];
+function _isDiscLine(l) { return l.trim() === '#EXT-X-DISCONTINUITY'; }
+function _isSegmentLine(l) { const t = l.trim(); return t !== '' && !t.startsWith('#'); }
+function _isKeyOrMapLine(l) { const t = l.trim(); return t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP'); }
 
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-
-        // 只过滤#EXT-X-DISCONTINUITY标识
-        if (!line.includes('#EXT-X-DISCONTINUITY')) {
-            filteredLines.push(line);
+// 按 DISCONTINUITY 切组：组 k（k≥1）前的边界行是 discIdx[k-1]
+function _scanAdGroups(lines) {
+    const discIdx = [];
+    for (let i = 0; i < lines.length; i++) if (_isDiscLine(lines[i])) discIdx.push(i);
+    const groups = [];
+    const bounds = [0, ...discIdx, lines.length];
+    for (let k = 0; k < bounds.length - 1; k++) {
+        const start = k === 0 ? 0 : bounds[k] + 1;
+        const end = bounds[k + 1];
+        let seconds = 0, count = 0;
+        const segments = [];
+        for (let i = start; i < end; i++) {
+            const m = lines[i].trim().match(/^#EXTINF:([\d.]+)/);
+            if (m) seconds += parseFloat(m[1]) || 0;
+            else if (_isSegmentLine(lines[i])) { count += 1; segments.push(lines[i].trim()); }
         }
+        groups.push({ start, end, discLine: k === 0 ? -1 : bounds[k], seconds, count, segments });
     }
+    return groups;
+}
 
-    return filteredLines.join('\n');
+function _dropGroups(lines, groups, predicate) {
+    const drop = new Array(lines.length).fill(false);
+    groups.forEach((g, k) => {
+        if (!predicate(g, k)) return;
+        if (g.discLine >= 0) drop[g.discLine] = true;
+        for (let i = g.start; i < g.end; i++) {
+            if (_isKeyOrMapLine(lines[i])) continue;
+            drop[i] = true;
+        }
+    });
+    if (!drop.some(Boolean)) return lines.join('\n');
+    return lines.filter((_, idx) => !drop[idx]).join('\n');
+}
+
+// 1. URL 特征广告段（任意位置，段内全部分片命中才剔除）
+const AD_URL_PATTERN = /adjump|advert|\/ads?\//i;
+function stripMarkedAdGroups(content) {
+    if (!content) return '';
+    const lines = content.split('\n');
+    return _dropGroups(lines, _scanAdGroups(lines), (g, k) =>
+        k >= 1 && g.count > 0 && g.segments.every(s => AD_URL_PATTERN.test(s)));
+}
+
+// 2. 异源目录广告段：分片目录与占绝对多数的正片主目录不同、且段短小
+function _segmentDir(url) {
+    const clean = url.split(/[?#]/)[0];
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 ? clean.slice(0, idx + 1) : '';
+}
+function stripForeignAdGroups(content) {
+    if (!content) return '';
+    const lines = content.split('\n');
+    const groups = _scanAdGroups(lines);
+    const dirCounts = new Map();
+    let total = 0;
+    groups.forEach(g => g.segments.forEach(s => {
+        const d = _segmentDir(s);
+        dirCounts.set(d, (dirCounts.get(d) || 0) + 1);
+        total += 1;
+    }));
+    if (!total) return content;
+    let mainDir = '', mainCount = 0;
+    dirCounts.forEach((c, d) => { if (c > mainCount) { mainCount = c; mainDir = d; } });
+    // 正片本身多目录轮换时主目录占比不高，此时不靠目录判定，避免误杀
+    if (mainCount / total < 0.7) return content;
+    return _dropGroups(lines, groups, (g) =>
+        g.count > 0 && g.count <= 30 && g.seconds > 0 && g.seconds <= 90 &&
+        g.segments.every(s => _segmentDir(s) !== mainDir));
+}
+
+// 3. 长正片段之间的超短插入段，及长正片后的超短片尾段
+function stripInterstitialAdGroups(content) {
+    if (!content) return '';
+    const lines = content.split('\n');
+    const groups = _scanAdGroups(lines);
+    return _dropGroups(lines, groups, (g, k) => {
+        if (k < 1 || g.count === 0) return false;
+        if (g.seconds <= 0 || g.seconds > 30) return false;
+        const prev = groups[k - 1], next = groups[k + 1];
+        if (!prev || prev.seconds < 120) return false;
+        return !next || next.count === 0 || next.seconds >= 120;
+    });
+}
+
+// 4. 片头插入段（保守判定，与 v2 一致）
+function stripLeadAdGroup(content) {
+    if (!content) return '';
+    const lines = content.split('\n');
+    const discIdx = [];
+    for (let i = 0; i < lines.length; i++) if (_isDiscLine(lines[i])) discIdx.push(i);
+    if (discIdx.length >= 4) {
+        const groupSize = (from, to) => {
+            let seg = 0;
+            for (let k = from; k < to; k++) if (_isSegmentLine(lines[k])) seg += 1;
+            return seg;
+        };
+        const leadSize = groupSize(discIdx[0] + 1, discIdx[1]);
+        const others = [];
+        for (let g = 1; g < discIdx.length; g++) {
+            others.push(groupSize(discIdx[g] + 1, g + 1 < discIdx.length ? discIdx[g + 1] : lines.length));
+        }
+        const sorted = [...others].sort((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)];
+        if (Math.abs(leadSize - median) <= Math.max(3, median * 0.5)) return content;
+    }
+    const firstDisc = discIdx[0];
+    if (firstDisc === undefined) return content;
+    if (lines.slice(0, firstDisc).some(_isSegmentLine)) return content;
+    const nextDisc = discIdx.slice(1).find(i => i > firstDisc);
+    if (nextDisc === undefined) return content;
+    let seconds = 0, count = 0;
+    for (let i = firstDisc + 1; i < nextDisc; i++) {
+        const m = lines[i].trim().match(/^#EXTINF:([\d.]+)/);
+        if (m) seconds += parseFloat(m[1]) || 0;
+        else if (_isSegmentLine(lines[i])) count += 1;
+    }
+    if (count === 0 || count > 20 || seconds <= 0 || seconds > 90) return content;
+    const kept = lines.filter((l, i) => {
+        if (i < firstDisc || i >= nextDisc) return true;
+        return _isKeyOrMapLine(l);
+    });
+    const out = [];
+    let seenSegment = false;
+    for (const l of kept) {
+        if (!seenSegment && _isDiscLine(l)) continue;
+        if (_isSegmentLine(l)) seenSegment = true;
+        out.push(l);
+    }
+    return out.join('\n');
+}
+
+// 清除首个分片之前的 DISCONTINUITY（其前无媒体内容，标记无语义）
+function stripLeadingDisc(content) {
+    const lines = content.split('\n');
+    const firstSeg = lines.findIndex(_isSegmentLine);
+    if (firstSeg <= 0) return content;
+    const kept = lines.filter((l, i) => !(i < firstSeg && _isDiscLine(l)));
+    return kept.length === lines.length ? content : kept.join('\n');
 }
 
 
