@@ -123,6 +123,8 @@ export async function POST(req: Request) {
       .filter((c) => c.type_pid === 0 && !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)))
       .sort((a, b) => {
         const rank = (name: string) => {
+          // 「电影解说」等衍生分类不占电影分区名额，排到最后
+          if (name.includes('解说')) return CATEGORY_PRIORITY.length + 1;
           const idx = CATEGORY_PRIORITY.findIndex((p) => name.includes(p));
           return idx === -1 ? CATEGORY_PRIORITY.length : idx;
         };
