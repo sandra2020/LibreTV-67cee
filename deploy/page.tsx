@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
-import { SourceHome, type SourceHomeDataState } from '@/components/source-home';
+import { SourceHome } from '@/components/source-home';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
@@ -50,8 +50,6 @@ function HomeContent() {
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
   const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
-  /** 采集区数据状态：有数据隐藏豆瓣推荐，无数据豆瓣兜底，加载中豆瓣不闪现 */
-  const [sourceHomeState, setSourceHomeState] = useState<SourceHomeDataState>('loading');
   const inputRef = useRef<HTMLInputElement>(null);
 
   // URL 驱动搜索：?s= 变化时回填输入框
@@ -88,10 +86,6 @@ function HomeContent() {
     () => querySources.map((s) => `${s.key}:${s.url}`).join('|'),
     [querySources]
   );
-  // 切换所选源后采集区回到加载中，豆瓣推荐等结果确定再决定显隐
-  useEffect(() => {
-    setSourceHomeState('loading');
-  }, [querySourceSignature]);
   const disabledSources = useMemo(
     () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
     [selectedKeys, sourceHealth]
@@ -386,25 +380,32 @@ function HomeContent() {
         )}
 
         {/* 首页动态内容：按当前所选采集站展示最新更新与分类分区（有搜索时隐藏）。
-            采集接口有数据时隐藏豆瓣推荐；失败/无数据时豆瓣推荐兜底；加载中不闪现豆瓣区 */}
+            采集接口有数据时只显示采集区；失败/无数据时榜单/豆瓣区兜底；加载中不闪现 */}
         {!urlQuery && (
           <>
             {querySources[0] ? (
               <SourceHome
                 source={querySources[0]}
                 onOpen={(item) => setDetailItem(item)}
-                onDataState={setSourceHomeState}
+                fallback={
+                  <RecommendSection
+                    onPick={(title) => {
+                      setInput(title);
+                      runSearch(title);
+                    }}
+                  />
+                }
               />
             ) : (
-              <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
-            )}
-            {(!querySources[0] || sourceHomeState === 'empty') && (
-              <RecommendSection
-                onPick={(title) => {
-                  setInput(title);
-                  runSearch(title);
-                }}
-              />
+              <>
+                <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
+                <RecommendSection
+                  onPick={(title) => {
+                    setInput(title);
+                    runSearch(title);
+                  }}
+                />
+              </>
             )}
           </>
         )}

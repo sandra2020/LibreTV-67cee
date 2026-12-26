@@ -16,7 +16,7 @@ export const runtime = 'nodejs';
  * 远低于 Workers 免费版单次 50 个子请求上限。
  */
 const HOME_CACHE_TTL = 5 * 60 * 1000;
-const SECTION_ITEM_LIMIT = 12;
+const SECTION_ITEM_LIMIT = 16;
 const MAX_SECTIONS = 4;
 const MAX_SUBCATEGORIES = 3;
 /** 一级分类展示优先级（名称包含匹配） */

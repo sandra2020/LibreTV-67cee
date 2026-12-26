@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
@@ -15,17 +15,15 @@ import { EmptyState } from './states';
  * 展示样式与豆瓣推荐区一致：竖版海报网格（3/4/6/8 列）、右上角角标、标题在海报下方。
  * 切换所选源后 queryKey 变化自动刷新并回到默认标签；单源失败只在本区给空状态+重试，不影响整页。
  */
-export type SourceHomeDataState = 'loading' | 'has' | 'empty';
-
 export function SourceHome({
   source,
   onOpen,
-  onDataState,
+  fallback,
 }: {
   source: SourceConfig;
   onOpen: (item: SearchResultItem) => void;
-  /** 采集接口数据状态：has=任一分区非空（隐藏豆瓣推荐），empty=失败/全空（豆瓣兜底），loading=未定（豆瓣不闪现） */
-  onDataState?: (state: SourceHomeDataState) => void;
+  /** 采集接口失败/全空时展示的兜底区（豆瓣推荐/影视榜单）；有数据或加载中不渲染，避免两区同屏或闪现 */
+  fallback?: ReactNode;
 }) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const [activeTitle, setActiveTitle] = useState<string | null>(null);
@@ -39,15 +37,6 @@ export function SourceHome({
     staleTime: 300_000,
     retry: false,
   });
-
-  const dataState: SourceHomeDataState = query.isPending
-    ? 'loading'
-    : query.isError || !query.data || query.data.sections.every((s) => s.items.length === 0)
-      ? 'empty'
-      : 'has';
-  useEffect(() => {
-    onDataState?.(dataState);
-  }, [dataState, onDataState]);
 
   if (query.isPending) {
     return (
@@ -71,8 +60,14 @@ export function SourceHome({
             重试
           </button>
         </div>
+        {fallback}
       </section>
     );
+  }
+
+  // 接口有响应但全部分区为空：同样用榜单/豆瓣区兜底
+  if (query.data.sections.every((s) => s.items.length === 0)) {
+    return <>{fallback}</>;
   }
 
   const sections = query.data.sections;
