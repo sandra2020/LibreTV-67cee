@@ -1,0 +1,47 @@
+name = "cloud-mail"
+main = "src/index.js"
+compatibility_date = "2025-06-04"
+keep_vars = true
+workers_dev = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "db"
+database_name = "cloud-mail"
+database_id = "fc66479b-de23-4741-bcaa-21ba7eaf8a08"
+
+[[kv_namespaces]]
+binding = "kv"
+id = "e1df25210f894c8dae5451b95aec0356"
+
+[[send_email]]
+name = "forward"
+
+[ai]
+binding = "ai"
+
+[assets]
+binding = "assets"
+directory = "./dist"
+not_found_handling = "single-page-application"
+run_worker_first = [ "/api/*", "/oss/*", "/static/*", "/attachments/*", "/proxy", "/realtime" ]
+
+[triggers]
+crons = ["0 * * * *"]
+
+[[durable_objects.bindings]]
+name = "ws"
+class_name = "MailHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MailHub"]
+
+[vars]
+domain = ["sandra.de5.net"]
+admin = "admin@sandra.de5.net"
+
+[build]
+command = "pnpm --prefix ../mail-vue install --no-frozen-lockfile && pnpm --prefix ../mail-vue run build"
