@@ -124,9 +124,17 @@ export interface HomeSection {
   pageCount: number;
 }
 
+export interface HomeCategory {
+  id: number;
+  name: string;
+  children: HomeCategory[];
+}
+
 export interface HomeResponse {
   sourceName: string;
   sections: HomeSection[];
+  /** 采集接口分类树（一级→二级→更深层级），首页逐层标签用 */
+  categories?: HomeCategory[];
 }
 
 /** /api/search?stream=1 的 NDJSON 事件：逐源推送 + 最终聚合 */

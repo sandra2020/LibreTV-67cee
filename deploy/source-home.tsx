@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
 import { compactRemarks } from '@/lib/remarks';
-import type { SearchResultItem, SourceConfig } from '@/lib/types';
+import type { HomeCategory, SearchResultItem, SourceConfig } from '@/lib/types';
 import { SmartImage } from './smart-image';
 import { EmptyState } from './states';
 
@@ -26,11 +26,12 @@ export function SourceHome({
   fallback?: ReactNode;
 }) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
-  const [activeTitle, setActiveTitle] = useState<string | null>(null);
+  // 选中的分类路径：一级→二级→更深层级；空数组=最新更新
+  const [path, setPath] = useState<HomeCategory[]>([]);
   const [page, setPage] = useState(1);
   // 切换所选源后回到默认标签（最新更新）第 1 页
   useEffect(() => {
-    setActiveTitle(null);
+    setPath([]);
     setPage(1);
   }, [source.key, source.url]);
   const query = useQuery({
@@ -40,19 +41,39 @@ export function SourceHome({
     retry: false,
   });
 
-  const sections = query.data?.sections ?? [];
-  const active = sections.find((s) => s.title === activeTitle) ?? sections[0];
-  // 翻页只取当前标签一页；第 1 页用首屏数据不重复请求
+  const categories = query.data?.categories ?? [];
+  const latestSection = query.data?.sections.find((s) => s.key === 'latest');
+  const activeKey = path.length > 0 ? `cat:${path[path.length - 1].id}` : 'latest';
+  // 分类内容/翻页只取当前标签一页；最新更新第 1 页用首屏数据不重复请求
   const pageQuery = useQuery({
-    queryKey: ['source-home-page', source.key, source.url, yellowFilter, active?.key, page],
-    queryFn: ({ signal }) => api.home(source, yellowFilter, signal, active?.key, page),
-    enabled: page > 1 && Boolean(active?.key),
+    queryKey: ['source-home-page', source.key, source.url, yellowFilter, activeKey, page],
+    queryFn: ({ signal }) => api.home(source, yellowFilter, signal, activeKey, page),
+    enabled: Boolean(query.data) && (activeKey !== 'latest' || page > 1),
     staleTime: 300_000,
     retry: false,
   });
-  const pagedSection = page > 1 ? pageQuery.data?.sections[0] : undefined;
-  const displayItems = page === 1 ? (active?.items ?? []) : (pagedSection?.items ?? []);
-  const pageCount = pagedSection?.pageCount ?? active?.pageCount ?? 1;
+  const pagedSection = activeKey === 'latest' && page === 1 ? latestSection : pageQuery.data?.sections[0];
+  const displayItems = pagedSection?.items ?? [];
+  const pageCount = pagedSection?.pageCount ?? 1;
+  const contentPending = (activeKey !== 'latest' || page > 1) && pageQuery.isPending;
+  const contentError = (activeKey !== 'latest' || page > 1) && pageQuery.isError;
+
+  const selectPath = (next: HomeCategory[]) => { setPath(next); setPage(1); };
+  const chip = (label: string, selected: boolean, onClick: () => void) => (
+    <button
+      key={label}
+      role="tab"
+      aria-selected={selected}
+      className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+        selected
+          ? 'bg-accent text-on-accent'
+          : 'bg-chip text-muted hover:text-content hover:bg-hover'
+      }`}
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  );
 
   if (query.isPending) {
     return (
@@ -82,53 +103,55 @@ export function SourceHome({
   }
 
   // 接口有响应但全部分区为空：同样用榜单/豆瓣区兜底
-  if (query.data.sections.every((s) => s.items.length === 0)) {
+  if (query.data.sections.every((s) => s.items.length === 0) && categories.length === 0) {
     return <>{fallback}</>;
   }
 
   return (
     <div className="mb-10">
       <div className="flex flex-wrap items-center gap-1.5 mb-4" role="tablist" aria-label="源站内容分类">
-        {sections.map((section) => (
-          <button
-            key={section.title}
-            role="tab"
-            aria-selected={section.title === active?.title}
-            className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
-              section.title === active?.title
-                ? 'bg-accent text-on-accent'
-                : 'bg-chip text-muted hover:text-content hover:bg-hover'
-            }`}
-            onClick={() => { setActiveTitle(section.title); setPage(1); }}
-          >
-            {section.title}
-          </button>
-        ))}
+        {chip('最新更新', path.length === 0, () => selectPath([]))}
+        {categories.map((cat) => chip(cat.name, path[0]?.id === cat.id, () => selectPath([cat])))}
         <span className="ml-1 text-xs text-faint">{source.name}</span>
       </div>
-      {active && (
-        <section aria-label={active.title}>
-          {page > 1 && pageQuery.isPending ? (
-            <GridSkeleton />
-          ) : page > 1 && pageQuery.isError ? (
-            <div className="text-center text-sm text-faint py-8">
-              第 {page} 页加载失败
-              <button className="btn-ghost btn-sm ml-2" onClick={() => void pageQuery.refetch()}>
-                重试
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-              {displayItems.map((item) => (
-                <PosterCard key={`${item.sourceKey}_${item.vodId}`} item={item} onClick={() => onOpen(item)} />
-              ))}
-            </div>
-          )}
-          {pageCount > 1 && (
-            <Pager page={page} pageCount={pageCount} onChange={setPage} />
-          )}
-        </section>
+      {path.map((node, level) =>
+        node.children.length > 0 ? (
+          <div
+            key={node.id}
+            className="flex flex-wrap items-center gap-1.5 mb-4"
+            role="tablist"
+            aria-label={`${node.name}子分类`}
+          >
+            {chip('全部', path.length === level + 1, () => selectPath(path.slice(0, level + 1)))}
+            {node.children.map((child) =>
+              chip(child.name, path[level + 1]?.id === child.id, () =>
+                selectPath([...path.slice(0, level + 1), child])
+              )
+            )}
+          </div>
+        ) : null
       )}
+      <section aria-label={path[path.length - 1]?.name ?? '最新更新'}>
+        {contentPending ? (
+          <GridSkeleton />
+        ) : contentError ? (
+          <div className="text-center text-sm text-faint py-8">
+            内容加载失败
+            <button className="btn-ghost btn-sm ml-2" onClick={() => void pageQuery.refetch()}>
+              重试
+            </button>
+          </div>
+        ) : displayItems.length === 0 ? (
+          <div className="text-center text-sm text-faint py-8">该分类暂无内容</div>
+        ) : (
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+            {displayItems.map((item) => (
+              <PosterCard key={`${item.sourceKey}_${item.vodId}`} item={item} onClick={() => onOpen(item)} />
+            ))}
+          </div>
+        )}
+        {pageCount > 1 && <Pager page={page} pageCount={pageCount} onChange={setPage} />}
+      </section>
     </div>
   );
 }

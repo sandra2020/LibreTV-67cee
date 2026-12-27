@@ -3,7 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, parseCmsJson, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
-import type { HomeResponse, HomeSection, SearchResultItem, SourceConfig } from '@/lib/types';
+import type { HomeCategory, HomeResponse, HomeSection, SearchResultItem, SourceConfig } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -17,7 +17,6 @@ export const runtime = 'nodejs';
  */
 const HOME_CACHE_TTL = 5 * 60 * 1000;
 const SECTION_ITEM_LIMIT = 16;
-const MAX_SECTIONS = 4;
 const MAX_SUBCATEGORIES = 3;
 /** 一级分类展示优先级（名称包含匹配） */
 const CATEGORY_PRIORITY = ['电影', '连续剧', '电视剧', '综艺', '动漫'];
@@ -87,7 +86,27 @@ function parseClasses(listData: unknown): CmsClass[] {
     .filter((c) => Number.isFinite(c.type_id) && c.type_name);
 }
 
-/** 取某个一级分类第 page 页：并行取至多 3 个二级分类的同页，合并按更新时间排序取 16 条 */
+function buildCategoryTree(classes: CmsClass[], filterAdult: boolean): HomeCategory[] {
+  const visible = classes.filter((c) => !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)));
+  const byId = new Map<number, HomeCategory>();
+  visible.forEach((c) => byId.set(c.type_id, { id: c.type_id, name: c.type_name, children: [] }));
+  const roots: HomeCategory[] = [];
+  visible.forEach((c) => {
+    const node = byId.get(c.type_id)!;
+    const parent = c.type_pid !== 0 ? byId.get(c.type_pid) : undefined;
+    if (parent) parent.children.push(node);
+    else roots.push(node);
+  });
+  const rank = (name: string) => {
+    if (name.includes('解说')) return CATEGORY_PRIORITY.length + 1;
+    const idx = CATEGORY_PRIORITY.findIndex((p) => name.includes(p));
+    return idx === -1 ? CATEGORY_PRIORITY.length : idx;
+  };
+  roots.sort((a, b) => rank(a.name) - rank(b.name));
+  return roots;
+}
+
+/** 取某个分类第 page 页：并行取至多 3 个二级分类的同页，合并按更新时间排序取 16 条 */
 async function fetchCategorySection(
   base: string,
   source: SourceConfig,
@@ -170,7 +189,7 @@ export async function POST(req: Request) {
       } else if (sectionKey.startsWith('cat:')) {
         const catId = Number(sectionKey.slice(4));
         const classes = parseClasses(await fetchCms(base, 'ac=list&pg=1'));
-        const cat = classes.find((c) => c.type_id === catId && c.type_pid === 0);
+        const cat = classes.find((c) => c.type_id === catId);
         if (!cat) {
           return NextResponse.json({ error: '分类不存在' }, { status: 400 });
         }
@@ -201,28 +220,10 @@ export async function POST(req: Request) {
     if (latest.length > 0)
       sections.push({ key: 'latest', title: '最新更新', items: latest, page: 1, pageCount: pageCountOf(latestData) });
 
-    const topCategories = classes
-      .filter((c) => c.type_pid === 0 && !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)))
-      .sort((a, b) => {
-        const rank = (name: string) => {
-          // 「电影解说」等衍生分类不占电影分区名额，排到最后
-          if (name.includes('解说')) return CATEGORY_PRIORITY.length + 1;
-          const idx = CATEGORY_PRIORITY.findIndex((p) => name.includes(p));
-          return idx === -1 ? CATEGORY_PRIORITY.length : idx;
-        };
-        return rank(a.type_name) - rank(b.type_name);
-      })
-      .slice(0, MAX_SECTIONS);
-
-    const categorySections = await Promise.all(
-      topCategories.map((cat) => fetchCategorySection(base, source, classes, cat, 1, filterAdult))
-    );
-    sections.push(...categorySections.filter((s): s is HomeSection => s !== null));
-
     if (sections.length === 0) {
       return NextResponse.json({ error: '该源暂无可展示内容' }, { status: 502 });
     }
-    const result: HomeResponse = { sourceName: source.name, sections };
+    const result: HomeResponse = { sourceName: source.name, sections, categories: buildCategoryTree(classes, filterAdult) };
     setCache(cacheKey, result, HOME_CACHE_TTL);
     return NextResponse.json(result);
   } catch (err) {
