@@ -230,7 +230,10 @@ function PosterCard({ item, onClick }: { item: SearchResultItem; onClick: () => 
         {item.pic && !imgFailed ? (
           <SmartImage
             url={item.pic}
-            mode={imageProxyMode}
+            // 首页封面代理优先：部分采集站图床（如滴滴 pic.dipiccdn.cc）在用户网络下直连被墙/超时，
+            // 直连优先时降级链迟迟不触发或全部失败只剩占位图；经本站代理转发可达，失败再回退直连。
+            // 用户显式设置的自定义模板仍尊重。
+            mode={imageProxyMode === 'custom' && customImageProxy ? 'custom' : 'proxy'}
             customProxy={customImageProxy}
             alt={item.name}
             className="w-full h-full object-cover"
