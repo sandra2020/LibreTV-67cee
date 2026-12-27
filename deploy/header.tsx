@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
 import { SourceManagerDrawer } from './source-manager';
@@ -9,7 +9,13 @@ import { HistoryPanel } from './history-panel';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
+import { useToast } from './toast';
 import { cn } from '@/lib/utils';
+
+/** 设置按钮显隐状态的 localStorage 键（默认隐藏，左上角 logo 5 连点切换） */
+const SETTINGS_VISIBLE_KEY = 'sandrass-settings-visible';
+/** logo 连点计数存 sessionStorage：跨页面跳转 Header 重挂载也不丢计数 */
+const LOGO_TAP_KEY = 'sandrass-logo-taps';
 
 /** 顶部导航：Logo、搜索框（首页外）、历史、设置 */
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
@@ -20,6 +26,45 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
+  // 设置按钮默认隐藏：连续点击左上角 logo 5 次（间隔 2 秒内）切换显隐，状态持久化
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const { toast } = useToast();
+  useEffect(() => {
+    try {
+      setSettingsVisible(localStorage.getItem(SETTINGS_VISIBLE_KEY) === '1');
+    } catch {
+      /* localStorage 不可用时保持默认隐藏 */
+    }
+  }, []);
+
+  const onLogoClick = () => {
+    // 单次点击照常回首页（不拦截 Link 跳转），这里只做连点计数
+    try {
+      const now = Date.now();
+      const prev = JSON.parse(sessionStorage.getItem(LOGO_TAP_KEY) || 'null') as {
+        count: number;
+        last: number;
+      } | null;
+      const count = prev && now - prev.last <= 2000 ? prev.count + 1 : 1;
+      if (count >= 5) {
+        sessionStorage.removeItem(LOGO_TAP_KEY);
+        setSettingsVisible((v) => {
+          const next = !v;
+          try {
+            localStorage.setItem(SETTINGS_VISIBLE_KEY, next ? '1' : '0');
+          } catch {
+            /* 忽略持久化失败 */
+          }
+          toast(next ? '设置按钮已显示' : '设置按钮已隐藏', 'success');
+          return next;
+        });
+      } else {
+        sessionStorage.setItem(LOGO_TAP_KEY, JSON.stringify({ count, last: now }));
+      }
+    } catch {
+      /* 存储不可用时不影响回首页 */
+    }
+  };
   // 与首页搜索框共用同一套「最近搜索」下拉逻辑
   const searchHistory = useSearchHistory(query);
 
@@ -44,7 +89,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
     <>
       <header className="sticky top-0 z-40 header-glass border-b border-line/60">
         <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
-          <Link href="/" aria-label="sandrass 首页" className="flex items-center gap-2 shrink-0 group">
+          <Link href="/" aria-label="sandrass 首页" onClick={onLogoClick} className="flex items-center gap-2 shrink-0 group">
             <span className="logo-mark" aria-hidden="true">s</span>
             <span className="text-lg font-extrabold tracking-tight brand-gradient hidden xs:inline sm:inline">sandrass</span>
           </Link>
@@ -117,23 +162,27 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <IconButton label="下载管理" onClick={requestShowDownloadManager}>
               <Icon name="download" />
             </IconButton>
-            <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
-              <Icon name="gear" />
-            </IconButton>
+            {settingsVisible && (
+              <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
+                <Icon name="gear" />
+              </IconButton>
+            )}
           </nav>
 
           {/* 手机：设置直接露出（最常用），其余收进汉堡菜单 */}
           <div className="sm:hidden flex items-center gap-1 shrink-0">
             {/* 与菜单项一致：打开抽屉前先收起菜单，否则关掉设置后汉堡菜单还摊在那儿 */}
-            <IconButton
-              label="设置"
-              onClick={() => {
-                closeMenu();
-                setSettingsOpen(true);
-              }}
-            >
-              <Icon name="gear" />
-            </IconButton>
+            {settingsVisible && (
+              <IconButton
+                label="设置"
+                onClick={() => {
+                  closeMenu();
+                  setSettingsOpen(true);
+                }}
+              >
+                <Icon name="gear" />
+              </IconButton>
+            )}
             <IconButton
               label={menuOpen ? '关闭菜单' : '打开菜单'}
               expanded={menuOpen}
