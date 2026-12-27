@@ -65,6 +65,17 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
       /* 存储不可用时不影响回首页 */
     }
   };
+  // 「隐藏设置」按钮：隐藏设置按钮（含本按钮），状态持久化，5 连点 logo 可再显示
+  const hideSettings = () => {
+    setSettingsVisible(false);
+    setSettingsOpen(false);
+    try {
+      localStorage.setItem(SETTINGS_VISIBLE_KEY, '0');
+    } catch {
+      /* 忽略持久化失败 */
+    }
+    toast('设置按钮已隐藏', 'success');
+  };
   // 与首页搜索框共用同一套「最近搜索」下拉逻辑
   const searchHistory = useSearchHistory(query);
 
@@ -163,9 +174,12 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               <Icon name="download" />
             </IconButton>
             {settingsVisible && (
-              <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
-                <Icon name="gear" />
-              </IconButton>
+              <>
+                <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
+                  <Icon name="gear" />
+                </IconButton>
+                <HideSettingsButton onClick={hideSettings} />
+              </>
             )}
           </nav>
 
@@ -173,15 +187,23 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <div className="sm:hidden flex items-center gap-1 shrink-0">
             {/* 与菜单项一致：打开抽屉前先收起菜单，否则关掉设置后汉堡菜单还摊在那儿 */}
             {settingsVisible && (
-              <IconButton
-                label="设置"
-                onClick={() => {
-                  closeMenu();
-                  setSettingsOpen(true);
-                }}
-              >
-                <Icon name="gear" />
-              </IconButton>
+              <>
+                <IconButton
+                  label="设置"
+                  onClick={() => {
+                    closeMenu();
+                    setSettingsOpen(true);
+                  }}
+                >
+                  <Icon name="gear" />
+                </IconButton>
+                <HideSettingsButton
+                  onClick={() => {
+                    closeMenu();
+                    hideSettings();
+                  }}
+                />
+              </>
             )}
             <IconButton
               label={menuOpen ? '关闭菜单' : '打开菜单'}
@@ -275,6 +297,21 @@ function IconButton({
       onClick={onClick}
     >
       {children}
+    </button>
+  );
+}
+
+/** 设置按钮旁的「隐藏设置」：点击后设置按钮与本按钮一起消失 */
+function HideSettingsButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="px-2 py-1.5 rounded-md text-xs text-muted hover:text-content hover:bg-hover transition-colors whitespace-nowrap"
+      title="隐藏设置按钮"
+      aria-label="隐藏设置"
+      onClick={onClick}
+    >
+      隐藏设置
     </button>
   );
 }
