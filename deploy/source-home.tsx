@@ -64,7 +64,7 @@ export function SourceHome({
       key={label}
       role="tab"
       aria-selected={selected}
-      className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+      className={`cat-chip px-3 py-1.5 rounded-full text-xs ${
         selected
           ? 'bg-accent text-on-accent'
           : 'bg-chip text-muted hover:text-content hover:bg-hover'
@@ -170,7 +170,7 @@ function Pager({
     <button
       key={n}
       aria-current={n === page ? 'page' : undefined}
-      className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+      className={`page-btn px-3 py-1.5 rounded-full text-xs ${
         n === page ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
       }`}
       onClick={() => onChange(n)}
@@ -181,7 +181,7 @@ function Pager({
   return (
     <nav aria-label="分页" className="flex items-center justify-end gap-1.5 mt-4">
       <button
-        className="px-2.5 py-1 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover transition-colors disabled:opacity-40 disabled:pointer-events-none"
+        className="page-btn px-3 py-1.5 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover disabled:opacity-40 disabled:pointer-events-none"
         disabled={page <= 1}
         onClick={() => onChange(page - 1)}
       >
@@ -195,7 +195,7 @@ function Pager({
       )}
       {btn(pageCount)}
       <button
-        className="px-2.5 py-1 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover transition-colors disabled:opacity-40 disabled:pointer-events-none"
+        className="page-btn px-3 py-1.5 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover disabled:opacity-40 disabled:pointer-events-none"
         disabled={page >= pageCount}
         onClick={() => onChange(page + 1)}
       >
