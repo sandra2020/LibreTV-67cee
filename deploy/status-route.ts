@@ -19,8 +19,8 @@ export async function GET(req: Request) {
     version: process.env.APP_VERSION || 'dev',
     // 预置采集站：订阅远程读取（SOURCES_SUBSCRIPTION_URL），失败回退兜底源
     defaultSources: await getEnvSources(),
-    // 部署者通过 DEFAULT_LIVE_SOURCES 预置的直播源（M3U 订阅）
-    defaultLiveSources: getEnvLiveSources(),
+    // 预置直播源（M3U 订阅）：订阅读取 liveSources，失败回退 DEFAULT_LIVE_SOURCES
+    defaultLiveSources: await getEnvLiveSources(),
     // 部署者通过 DEFAULT_SUBSCRIPTIONS 预置的 SourceList 订阅链接
     defaultSubscriptions: getEnvSubscriptions(),
     // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的首页推荐数据源默认值（未配置时为 null）

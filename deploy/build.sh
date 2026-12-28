@@ -23,6 +23,7 @@ cp deploy/art-lib.ts /tmp/libretv-build/src/lib/art-lib.ts
 mkdir -p /tmp/libretv-build/src/app/api/art-detail
 cp deploy/art-detail-route.ts /tmp/libretv-build/src/app/api/art-detail/route.ts
 cp deploy/env-sources.ts /tmp/libretv-build/src/lib/env-sources.ts
+cp deploy/env-live-sources.ts /tmp/libretv-build/src/lib/env-live-sources.ts
 mkdir -p /tmp/libretv-build/src/app/api/status
 cp deploy/status-route.ts /tmp/libretv-build/src/app/api/status/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/
