@@ -29,6 +29,7 @@ export function SourceHome({
   // 选中的分类路径：一级→二级→更深层级；空数组=最新更新
   const [path, setPath] = useState<HomeCategory[]>([]);
   const [page, setPage] = useState(1);
+  const [artItem, setArtItem] = useState<SearchResultItem | null>(null);
   // 切换所选源后回到默认标签（最新更新）第 1 页
   useEffect(() => {
     setPath([]);
@@ -43,7 +44,10 @@ export function SourceHome({
 
   const categories = query.data?.categories ?? [];
   const latestSection = query.data?.sections.find((s) => s.key === 'latest');
-  const activeKey = path.length > 0 ? `cat:${path[path.length - 1].id}` : 'latest';
+  const activeNode = path[path.length - 1];
+  const activeKey = activeNode
+    ? `${activeNode.kind === 'art' ? 'artcat' : 'cat'}:${activeNode.id}`
+    : 'latest';
   // 分类内容/翻页只取当前标签一页；最新更新第 1 页用首屏数据不重复请求
   const pageQuery = useQuery({
     queryKey: ['source-home-page', source.key, source.url, yellowFilter, activeKey, page],
@@ -59,9 +63,9 @@ export function SourceHome({
   const contentError = (activeKey !== 'latest' || page > 1) && pageQuery.isError;
 
   const selectPath = (next: HomeCategory[]) => { setPath(next); setPage(1); };
-  const chip = (label: string, selected: boolean, onClick: () => void) => (
+  const chip = (label: string, selected: boolean, onClick: () => void, key = label) => (
     <button
-      key={label}
+      key={key}
       role="tab"
       aria-selected={selected}
       className={`cat-chip px-3 py-1.5 rounded-full text-xs ${
@@ -111,21 +115,26 @@ export function SourceHome({
     <div className="mb-10">
       <div className="flex flex-wrap items-center gap-1.5 mb-4" role="tablist" aria-label="源站内容分类">
         {chip('最新更新', path.length === 0, () => selectPath([]))}
-        {categories.map((cat) => chip(cat.name, path[0]?.id === cat.id, () => selectPath([cat])))}
+        {categories.map((cat) =>
+          chip(cat.name, path[0]?.id === cat.id && path[0]?.kind === cat.kind, () => selectPath([cat]), `${cat.kind ?? 'vod'}:${cat.id}`)
+        )}
         <span className="ml-1 text-xs text-faint">{source.name}</span>
       </div>
       {path.map((node, level) =>
         node.children.length > 0 ? (
           <div
-            key={node.id}
+            key={`${node.kind ?? 'vod'}:${node.id}`}
             className="flex flex-wrap items-center gap-1.5 mb-4"
             role="tablist"
             aria-label={`${node.name}子分类`}
           >
             {chip('全部', path.length === level + 1, () => selectPath(path.slice(0, level + 1)))}
             {node.children.map((child) =>
-              chip(child.name, path[level + 1]?.id === child.id, () =>
-                selectPath([...path.slice(0, level + 1), child])
+              chip(
+                child.name,
+                path[level + 1]?.id === child.id && path[level + 1]?.kind === child.kind,
+                () => selectPath([...path.slice(0, level + 1), child]),
+                `${child.kind ?? 'vod'}:${child.id}`
               )
             )}
           </div>
@@ -146,12 +155,91 @@ export function SourceHome({
         ) : (
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
             {displayItems.map((item) => (
-              <PosterCard key={`${item.sourceKey}_${item.vodId}`} item={item} onClick={() => onOpen(item)} />
+              <PosterCard
+                key={`${item.sourceKey}_${item.vodId}`}
+                item={item}
+                onClick={() =>
+                  item.kind === 'art' || item.vodId.startsWith('art:') ? setArtItem(item) : onOpen(item)
+                }
+              />
             ))}
           </div>
         )}
         {pageCount > 1 && <Pager page={page} pageCount={pageCount} onChange={setPage} />}
       </section>
+      {artItem && <ArtReader source={source} item={artItem} onClose={() => setArtItem(null)} />}
+    </div>
+  );
+}
+
+/** 图文阅读视图：小说正文 / 美图图片，内容由 /api/art-detail 清洗后返回 */
+function ArtReader({
+  source,
+  item,
+  onClose,
+}: {
+  source: SourceConfig;
+  item: SearchResultItem;
+  onClose: () => void;
+}) {
+  const query = useQuery({
+    queryKey: ['art-detail', source.key, source.url, item.vodId],
+    queryFn: ({ signal }) => api.artDetail(source, item.vodId, signal),
+    staleTime: 300_000,
+    retry: false,
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={item.name}
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-surface-raised shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-medium text-content" title={item.name}>
+              {query.data?.title || item.name}
+            </div>
+            {(query.data?.typeName || item.typeName) && (
+              <div className="text-xs text-faint">{query.data?.typeName || item.typeName}</div>
+            )}
+          </div>
+          <button className="btn-ghost btn-sm shrink-0" onClick={onClose} aria-label="关闭">
+            关闭
+          </button>
+        </div>
+        <div className="overflow-y-auto px-4 py-4 text-sm leading-7 text-content">
+          {query.isPending ? (
+            <div className="py-10 text-center text-faint">加载中…</div>
+          ) : query.isError || !query.data ? (
+            <div className="py-10 text-center text-faint">
+              内容加载失败
+              <button className="btn-ghost btn-sm ml-2" onClick={() => void query.refetch()}>
+                重试
+              </button>
+            </div>
+          ) : query.data.html.trim() ? (
+            <div
+              className="[&_img]:mx-auto [&_img]:my-3 [&_img]:block [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-2"
+              dangerouslySetInnerHTML={{ __html: query.data.html }}
+            />
+          ) : (
+            <div className="py-10 text-center text-faint">该条目暂无正文内容</div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

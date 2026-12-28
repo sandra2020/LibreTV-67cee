@@ -23,6 +23,8 @@ export interface SearchResultItem {
   /** 自定义源的 API 地址，详情请求需要 */
   sourceUrl?: string;
   isAdult?: boolean;
+  /** art=图文条目（小说/美图，vodId 为 art:<id>），点击走阅读视图而非视频详情 */
+  kind?: 'vod' | 'art';
 }
 
 export interface VideoInfo {
@@ -116,18 +118,30 @@ export interface SearchResponse {
 
 /** /api/home：当前所选采集站的首页动态内容（最新更新 + 分类分区） */
 export interface HomeSection {
-  /** 分区标识：latest 或 cat:<一级分类id>，分页请求用 */
+  /** 分区标识：latest / cat:<分类id> / artcat:<图文分类id>，分页请求用 */
   key: string;
   title: string;
   items: SearchResultItem[];
   page: number;
   pageCount: number;
+  /** art=图文分区（小说/美图），卡片点击打开阅读视图 */
+  kind?: 'vod' | 'art';
 }
 
 export interface HomeCategory {
   id: number;
   name: string;
   children: HomeCategory[];
+  /** art=来自 art 接口的图文分类（id 与 vod 分类独立，可能重号，靠 kind 区分） */
+  kind?: 'vod' | 'art';
+}
+
+/** /api/art-detail：图文条目正文（HTML 已在服务端清洗，图片走 /api/proxy） */
+export interface ArtDetailResponse {
+  title: string;
+  typeName?: string;
+  pic?: string;
+  html: string;
 }
 
 export interface HomeResponse {

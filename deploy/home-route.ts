@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
+import { artBaseOf, fetchArtClasses, fetchArtSection, matchArtCategory, parseClasses, type CmsClass } from '@/lib/art-lib';
 import { cmsRequestHeaders, filterAdultResults, parseCmsJson, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
@@ -20,13 +21,7 @@ const SECTION_ITEM_LIMIT = 16;
 const MAX_SUBCATEGORIES = 3;
 /** 一级分类展示优先级（名称包含匹配） */
 const CATEGORY_PRIORITY = ['电影', '连续剧', '电视剧', '综艺', '动漫'];
-const ADULT_CATEGORY_RE = /伦理|福利|成人|写真|情色|激情/;
-
-interface CmsClass {
-  type_id: number;
-  type_pid: number;
-  type_name: string;
-}
+const ADULT_CATEGORY_RE = /伦理|福利|成人|写真|情色|激情|小说|美图|情事|自拍|偷拍|丝袜|美腿/;
 
 interface TimedItem {
   item: SearchResultItem;
@@ -72,24 +67,10 @@ function pageCountOf(data: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
 }
 
-function parseClasses(listData: unknown): CmsClass[] {
-  const rawClass = (listData as { class?: unknown }).class;
-  return (Array.isArray(rawClass) ? rawClass : [])
-    .map((c) => {
-      const row = c as Record<string, unknown>;
-      return {
-        type_id: Number(row.type_id),
-        type_pid: Number(row.type_pid ?? 0),
-        type_name: String(row.type_name ?? ''),
-      };
-    })
-    .filter((c) => Number.isFinite(c.type_id) && c.type_name);
-}
-
-function buildCategoryTree(classes: CmsClass[], filterAdult: boolean): HomeCategory[] {
+function buildCategoryTree(classes: CmsClass[], filterAdult: boolean, kind: 'vod' | 'art' = 'vod'): HomeCategory[] {
   const visible = classes.filter((c) => !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)));
   const byId = new Map<number, HomeCategory>();
-  visible.forEach((c) => byId.set(c.type_id, { id: c.type_id, name: c.type_name, children: [] }));
+  visible.forEach((c) => byId.set(c.type_id, { id: c.type_id, name: c.type_name, children: [], kind }));
   const roots: HomeCategory[] = [];
   visible.forEach((c) => {
     const node = byId.get(c.type_id)!;
@@ -97,6 +78,7 @@ function buildCategoryTree(classes: CmsClass[], filterAdult: boolean): HomeCateg
     if (parent) parent.children.push(node);
     else roots.push(node);
   });
+  if (kind !== 'vod') return roots;
   const rank = (name: string) => {
     if (name.includes('解说')) return CATEGORY_PRIORITY.length + 1;
     const idx = CATEGORY_PRIORITY.findIndex((p) => name.includes(p));
@@ -147,6 +129,30 @@ async function fetchCategorySection(
   };
 }
 
+/**
+ * vod 分类为空时回退 art 接口：按分类名（及子分类名）匹配 art 分类取数。
+ * art 关闭/无匹配/无数据时返回空分区，前端显示空状态而非加载失败。
+ */
+async function fetchArtFallbackSection(
+  source: SourceConfig,
+  classes: CmsClass[],
+  cat: CmsClass,
+  page: number,
+  filterAdult: boolean
+): Promise<HomeSection> {
+  const empty: HomeSection = { key: `cat:${cat.type_id}`, title: cat.type_name, items: [], page, pageCount: 1 };
+  // 黄色过滤开启时成人/图文类分类不走 art 取数（分类本身也已被过滤不展示）
+  if (filterAdult && ADULT_CATEGORY_RE.test(cat.type_name)) return empty;
+  const artBase = artBaseOf(source.url);
+  if (!artBase) return empty;
+  const artClasses = await fetchArtClasses(artBase);
+  if (!artClasses) return empty;
+  const names = [cat.type_name, ...classes.filter((c) => c.type_pid === cat.type_id).map((c) => c.type_name)];
+  const matched = matchArtCategory(names, artClasses);
+  if (!matched) return empty;
+  return fetchArtSection(artBase, source, artClasses, matched, page, empty.key, cat.type_name);
+}
+
 export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
@@ -194,11 +200,20 @@ export async function POST(req: Request) {
           return NextResponse.json({ error: '分类不存在' }, { status: 400 });
         }
         section = await fetchCategorySection(base, source, classes, cat, page, filterAdult);
+        if (!section || section.items.length === 0) {
+          section = await fetchArtFallbackSection(source, classes, cat, page, filterAdult);
+        }
+      } else if (sectionKey.startsWith('artcat:')) {
+        const catId = Number(sectionKey.slice(7));
+        const artBase = artBaseOf(source.url);
+        const artClasses = !filterAdult && artBase ? await fetchArtClasses(artBase) : null;
+        const cat = artClasses?.find((c) => c.type_id === catId);
+        section =
+          artBase && artClasses && cat
+            ? await fetchArtSection(artBase, source, artClasses, cat, page, sectionKey, cat.type_name)
+            : { key: sectionKey, title: '', items: [], page, pageCount: 1, kind: 'art' };
       } else {
         return NextResponse.json({ error: '无效的分区' }, { status: 400 });
-      }
-      if (!section) {
-        return NextResponse.json({ error: '该分区暂无内容' }, { status: 502 });
       }
       const result: HomeResponse = { sourceName: source.name, sections: [section] };
       setCache(cacheKey, result, HOME_CACHE_TTL);
@@ -211,19 +226,32 @@ export async function POST(req: Request) {
     ]);
 
     const classes = parseClasses(listData);
+    const categories = buildCategoryTree(classes, filterAdult);
+
+    // 黄色过滤关闭时，把 art 一级分类并入标签（保守处理：过滤开启时不展示图文分类）
+    if (!filterAdult) {
+      const artBase = artBaseOf(source.url);
+      const artClasses = artBase ? await fetchArtClasses(artBase) : null;
+      if (artClasses) {
+        const vodNames = new Set(categories.map((c) => c.name));
+        for (const root of buildCategoryTree(artClasses, false, 'art')) {
+          if (vodNames.has(root.name)) root.name = `${root.name}（图文）`;
+          categories.push(root);
+        }
+      }
+    }
 
     const sections: HomeSection[] = [];
     const latest = filterAdultResults(
       mergeLatest([toTimedItems(latestData, source)], SECTION_ITEM_LIMIT),
       filterAdult
     );
-    if (latest.length > 0)
-      sections.push({ key: 'latest', title: '最新更新', items: latest, page: 1, pageCount: pageCountOf(latestData) });
+    sections.push({ key: 'latest', title: '最新更新', items: latest, page: 1, pageCount: pageCountOf(latestData) });
 
-    if (sections.length === 0) {
+    if (latest.length === 0 && categories.length === 0) {
       return NextResponse.json({ error: '该源暂无可展示内容' }, { status: 502 });
     }
-    const result: HomeResponse = { sourceName: source.name, sections, categories: buildCategoryTree(classes, filterAdult) };
+    const result: HomeResponse = { sourceName: source.name, sections, categories };
     setCache(cacheKey, result, HOME_CACHE_TTL);
     return NextResponse.json(result);
   } catch (err) {
