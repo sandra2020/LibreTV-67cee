@@ -240,7 +240,9 @@ async function resolveSource(
  *   拿 token，后续请求头 token。
  * - 响应信封 {code, enc, data}；enc 时 data 解码 =
  *   base64 解码 → 字符串反转 → base64 解码 → JSON。
- * - 分类：58推荐/59最新/60同人/61韩漫 等；oneTabIds(58/63/65/69) 走
+ * - 分类：58推荐/59最新/60同人/61AI/62韩漫/63主题/64国漫/65本子/66全彩/
+ *   67中文/68C107/69CM/70 3D/71CG/72PIXIV/73COS/74无修正/75连载中/76非H/
+ *   77女性向/78單本/79短篇/80yoai；oneTabIds(58/63/65/69) 走
  *   GET /manhua/fengleidata/{tid}/hjm.ojbk 分组 list 展平分页，
  *   其余分类走搜索关键词。
  * - 搜索 POST /manhua/searchv2/{page}/20/hjm.ojbk，
@@ -269,18 +271,34 @@ interface SmCategory {
 }
 
 /**
- * 已知分类（58推荐/59最新/60同人/61韩漫）；63/65/69 为 oneTab 分类，
- * 其标题未能从脚本确认（脚本地址在部署环境不可达），暂以分类 id 标注，
- * 确认标题后改 title 即可，tid/取数方式不变。
+ * 完整分类（58–80）：61AI、62韩漫、63主题、65本子、69CM。
+ * oneTab 分类（58/63/65/69）走 fengleidata，其余走搜索关键词
+ * （缺省用 title；78單本搜索「单行本」）。
  */
 const SM_CATEGORIES: SmCategory[] = [
   { tid: 58, title: '推荐' },
   { tid: 59, title: '最新' },
   { tid: 60, title: '同人' },
-  { tid: 61, title: '韩漫' },
-  { tid: 63, title: '分类63' },
-  { tid: 65, title: '分类65' },
-  { tid: 69, title: '分类69' },
+  { tid: 61, title: 'AI' },
+  { tid: 62, title: '韩漫' },
+  { tid: 63, title: '主题' },
+  { tid: 64, title: '国漫' },
+  { tid: 65, title: '本子' },
+  { tid: 66, title: '全彩' },
+  { tid: 67, title: '中文' },
+  { tid: 68, title: 'C107' },
+  { tid: 69, title: 'CM' },
+  { tid: 70, title: '3D' },
+  { tid: 71, title: 'CG' },
+  { tid: 72, title: 'PIXIV' },
+  { tid: 73, title: 'COS' },
+  { tid: 74, title: '无修正' },
+  { tid: 75, title: '连载中' },
+  { tid: 76, title: '非H' },
+  { tid: 77, title: '女性向' },
+  { tid: 78, title: '單本', keyword: '单行本' },
+  { tid: 79, title: '短篇' },
+  { tid: 80, title: 'yoai' },
 ];
 const SM_ONE_TAB_IDS = new Set([58, 63, 65, 69]);
 
