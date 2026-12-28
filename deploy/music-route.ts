@@ -19,6 +19,11 @@ export const runtime = 'nodejs';
  *   返回歌词纯文本（LRC 原文）。
  * GET /api/music?action=pic&id=<封面id>&source=<源key>[...]
  *   返回 { url } 封面地址。
+ * lx（洛雪音源脚本）：脚本在浏览器沙箱运行（Workers 禁止 eval），服务端只做三件事——
+ *   search 按平台代查（wy 网易云 / kw 酷我；LX 脚本本身不含搜索）；
+ *   action=lxscript&sourceUrl=<脚本地址> 拉取脚本源码下发（SSRF 校验、2MB 上限、10 分钟缓存）；
+ *   POST action=lxproxy 代发脚本的 lx.request，只放行脚本源码里出现过的域名
+ *   （脚本声明的请求域名）并做 SSRF 校验，响应文本 2MB 上限。
  *
  * 自定义音乐源只存在浏览器 localStorage，服务端无从按 key 解析，
  * 故客户端另带 sourceUrl/sourceType/server；只传 source=<预置key> 时
@@ -43,7 +48,7 @@ async function resolveSource(sp: URLSearchParams): Promise<MusicSourceConfig | n
   const server = /^[\w-]{1,32}$/.test(serverRaw) ? serverRaw : 'netease';
   if (url) {
     if (!/^https?:\/\//.test(url)) return null;
-    if (type !== 'meting' && type !== 'gdstudio') return null;
+    if (type !== 'meting' && type !== 'gdstudio' && type !== 'lx') return null;
     return { key: key || 'custom', name: key || '自定义音乐源', url, type, server };
   }
   if (!key) return null;
@@ -98,6 +103,8 @@ async function searchNetease(q: string): Promise<MusicSong[]> {
     const al = asRecord(s.al);
     return {
       id: String(s.id ?? ''),
+      songmid: String(s.id ?? ''),
+      albumId: al.id != null ? String(al.id) : undefined,
       name: String(s.name ?? ''),
       artist: artistText(s.ar),
       album: typeof al.name === 'string' ? al.name : undefined,
@@ -136,14 +143,96 @@ async function searchGdstudio(source: MusicSourceConfig, q: string): Promise<Mus
   }).filter((s) => s.id && s.name);
 }
 
+
+/** lx 平台 kw 搜索：代查酷我 search.kuwo.cn（实测可用） */
+async function searchKuwo(q: string): Promise<MusicSong[]> {
+  const url =
+    'http://search.kuwo.cn/r.s?client=kt&all=' + encodeURIComponent(q) +
+    '&pn=0&rn=20&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1' +
+    '&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1';
+  const res = await fetchUpstream(url);
+  if (!res.ok) throw new Error(`酷我搜索 HTTP ${res.status}`);
+  const data = asRecord(await res.json().catch(() => null));
+  const list = data.abslist;
+  if (!Array.isArray(list)) throw new Error('酷我搜索返回格式异常');
+  return list.map((raw) => {
+    const s = asRecord(raw);
+    const rid = String(s.MUSICRID ?? '').replace(/^MUSIC_/, '');
+    const picShort = typeof s.web_albumpic_short === 'string' ? s.web_albumpic_short : '';
+    return {
+      id: rid,
+      songmid: rid,
+      name: String(s.SONGNAME ?? ''),
+      artist: String(s.ARTIST ?? ''),
+      album: typeof s.ALBUM === 'string' && s.ALBUM ? s.ALBUM : undefined,
+      albumId: s.ALBUMID != null ? String(s.ALBUMID) : undefined,
+      pic: picShort ? `https://img1.kuwo.cn/star/albumcover/${picShort}` : undefined,
+      duration: s.DURATION != null ? Number(s.DURATION) || undefined : undefined,
+    };
+  }).filter((s) => s.id && s.name);
+}
+
+// —— LX 脚本拉取与请求代理 ——
+
+const LX_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
+const lxScriptCache = new Map<string, { at: number; script: string; hosts: Set<string> }>();
+
+/** 从脚本源码提取声明的请求域名：源码里出现过的域名/IP 字面量（含混淆字符串里的明文域名） */
+function extractDeclaredHosts(script: string, scriptUrl: string): Set<string> {
+  const hosts = new Set<string>();
+  try { hosts.add(new URL(scriptUrl).hostname.toLowerCase()); } catch { /* ignore */ }
+  const re = /(?:[a-zA-Z0-9-]+\.)+(?:com|cn|net|org|top|xyz|cc|io|me|app|dev|site|online|vip|club|live|store|pro|fun|icu|buzz|work|today|world|life|tech|info|biz|gov|edu|int|mil|name|mobi|asia|tel|travel|museum|aero|jobs|cat|post|geo|kid|kids|sucks|xxx|porn|adult|sex|wang|ren|kim|red|blue|pink|black|green|gold|group|team|company|systems|network|digital|media|email|cloud|host|page|link|click|download|stream|audio|music|video|photo|pics|gallery|design|art|studio|agency|center|zone|city|land|house|home|farm|garden|kitchen|coffee|beer|wine|bar|pub|cafe|restaurant|pizza|food|recipes|fitness|health|care|clinic|dental|doctor|hospital|pharmacy|beauty|salon|spa|yoga|dance|theatre|theater|movie|film|show|events|tickets|tours|travel|flights|hotels|cruises|vacations|holiday|gifts|flowers|jewelry|fashion|style|clothing|shoes|watches|bags|toys|games|play|casino|poker|bet|lotto|bingo|slots|bingo|guru|expert|ninja|rocks|cool|fun|lol|wtf|fyi|mom|dad|baby|kids|family|love|dating|singles|social|chat|forum|blog|news|press|media|tv|radio|fm|am|onl|fr|de|jp|kr|uk|us|tw|hk|sg|my|th|vn|id|ph|in|au|ca|br|mx|es|it|nl|se|no|dk|fi|pl|ru|tr|ae|sa|il|eg|za|ng|ke|gh|ma|dz|tn|ly|sd|et|tz|ug|ao|mz|zm|zw|bw|na|sz|ls|mw|mg|mu|sc|km|cv|st|gq|ga|cg|cd|cf|td|ne|ml|bf|sn|ci|gn|sl|lr|tg|bj|gw|gm|mr|eh|so|dj|er|ss|rw|bi|km)(?::\d+)?/gi;
+  for (const m of script.matchAll(re)) {
+    const host = m[0].toLowerCase().split(':')[0];
+    if (host.length >= 4 && host.includes('.')) hosts.add(host);
+  }
+  for (const m of script.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g)) {
+    hosts.add(m[0].split(':')[0]);
+  }
+  return hosts;
+}
+
+async function loadLxScript(scriptUrl: string): Promise<{ script: string; hosts: Set<string> }> {
+  const cached = lxScriptCache.get(scriptUrl);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached;
+  const blocked = await guardUpstream(scriptUrl);
+  if (blocked) throw new Error('音源脚本地址未通过安全校验');
+  const res = await fetch(scriptUrl, {
+    headers: { 'user-agent': UA, accept: 'text/javascript, application/javascript, text/plain, */*' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`音源脚本拉取 HTTP ${res.status}`);
+  const script = await res.text();
+  if (script.length > LX_SCRIPT_MAX_BYTES) throw new Error('音源脚本超过 2MB 上限');
+  if (!script.includes('lx')) throw new Error('该地址不像洛雪音源脚本');
+  const entry = { at: Date.now(), script, hosts: extractDeclaredHosts(script, scriptUrl) };
+  lxScriptCache.set(scriptUrl, entry);
+  return entry;
+}
+
+function lxScriptName(script: string, fallback: string): string {
+  const m = /@name\s+(.+)/.exec(script.slice(0, 2000));
+  return m ? m[1].trim().slice(0, 60) : fallback;
+}
+
 async function handleGet(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
   const sp = new URL(req.url).searchParams;
   const action = sp.get('action') || '';
-  if (!['search', 'url', 'lrc', 'pic'].includes(action)) {
-    return jsonError('无效的 action（search/url/lrc/pic）', 400);
+  if (!['search', 'url', 'lrc', 'pic', 'lxscript'].includes(action)) {
+    return jsonError('无效的 action（search/url/lrc/pic/lxscript）', 400);
+  }
+  if (action === 'lxscript') {
+    const scriptUrl = (sp.get('sourceUrl') || '').trim();
+    if (!/^https?:\/\//.test(scriptUrl)) return jsonError('无效的音源脚本地址', 400);
+    try {
+      const { script } = await loadLxScript(scriptUrl);
+      return NextResponse.json({ script, name: lxScriptName(script, '洛雪音源') });
+    } catch (err) {
+      return jsonError(err instanceof Error ? err.message : '音源脚本拉取失败', 502);
+    }
   }
   const source = await resolveSource(sp);
   if (!source) return jsonError('无效的音乐源', 400);
@@ -154,7 +243,12 @@ async function handleGet(req: Request) {
     if (!q) return jsonError('缺少搜索关键词 q', 400);
     try {
       let list: MusicSong[];
-      if (source.type === 'gdstudio') {
+      if (source.type === 'lx') {
+        // LX 脚本不含搜索：宿主按平台代查（wy/kw 已实测；其余平台搜索接口不稳定）
+        if (server === 'kw') list = await searchKuwo(q);
+        else if (server === 'wy' || server === 'netease') list = await searchNetease(q);
+        else return jsonError(`洛雪音源平台 ${server} 暂不支持搜索，请在设置里把平台改成 wy 或 kw`, 400);
+      } else if (source.type === 'gdstudio') {
         const blocked = await guardUpstream(source.url);
         if (blocked) return blocked;
         list = await searchGdstudio(source, q);
@@ -169,6 +263,9 @@ async function handleGet(req: Request) {
     }
   }
 
+  if (source.type === 'lx') {
+    return jsonError('洛雪音源的播放/歌词在浏览器沙箱取链，不走服务端', 400);
+  }
   const id = (sp.get('id') || '').trim();
   if (!/^[\w-]{1,64}$/.test(id)) return jsonError('无效的歌曲 id', 400);
 
@@ -243,5 +340,57 @@ export async function GET(req: Request) {
     return await handleGet(req);
   } catch (err) {
     return jsonError(err instanceof Error ? err.message : '音乐请求失败', 502);
+  }
+}
+
+/** POST /api/music?action=lxproxy：代发 LX 脚本的 lx.request（域名白名单 + SSRF 校验） */
+export async function POST(req: Request) {
+  try {
+    const guarded = guardRequest(req);
+    if (guarded) return guarded;
+    const sp = new URL(req.url).searchParams;
+    if (sp.get('action') !== 'lxproxy') return jsonError('无效的 action', 400);
+    const body = asRecord(await req.json().catch(() => null));
+    const scriptUrl = String(body.scriptUrl || '').trim();
+    const url = String(body.url || '').trim();
+    if (!/^https?:\/\//.test(scriptUrl) || !/^https?:\/\//.test(url)) {
+      return jsonError('无效的脚本或请求地址', 400);
+    }
+    let target: URL;
+    try { target = new URL(url); } catch { return jsonError('无效的请求地址', 400); }
+    const { hosts } = await loadLxScript(scriptUrl);
+    if (!hosts.has(target.hostname.toLowerCase())) {
+      return jsonError(`音源脚本未声明请求域名 ${target.hostname}，已拦截`, 403);
+    }
+    const blocked = await guardUpstream(url);
+    if (blocked) return blocked;
+    const method = String(body.method || 'GET').toUpperCase();
+    if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(method)) {
+      return jsonError('不支持的请求方法', 400);
+    }
+    const rawHeaders = asRecord(body.headers);
+    const headers: Record<string, string> = { 'user-agent': UA };
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      const lk = k.toLowerCase();
+      if (['host', 'cookie', 'content-length', 'connection', 'origin', 'referer'].includes(lk)) {
+        if (lk === 'referer' && typeof v === 'string') headers[k] = v;
+        continue;
+      }
+      if (typeof v === 'string') headers[k] = v;
+    }
+    const reqBody = typeof body.body === 'string' ? body.body.slice(0, 65536) : undefined;
+    const timeout = Math.min(Math.max(Number(body.timeout) || 15000, 1000), 20000);
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: method === 'GET' || method === 'HEAD' ? undefined : reqBody,
+      signal: AbortSignal.timeout(timeout),
+    });
+    const text = (await res.text()).slice(0, LX_SCRIPT_MAX_BYTES);
+    const respHeaders: Record<string, string> = {};
+    res.headers.forEach((v, k) => { respHeaders[k] = v; });
+    return NextResponse.json({ statusCode: res.status, headers: respHeaders, body: text });
+  } catch (err) {
+    return jsonError(err instanceof Error ? err.message : '音源请求代理失败', 502);
   }
 }

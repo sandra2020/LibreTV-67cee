@@ -1,5 +1,6 @@
 'use client';
 
+import { lxLyric, lxMusicUrl } from './lx-runner';
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig, BookSourceInfo, NovelSearchResponse, NovelInfoResponse, NovelTocResponse, NovelContentResponse } from './types';
 
 /**
@@ -341,13 +342,16 @@ export const api = {
   musicSearch: (q: string, source: MusicSourceConfig, signal?: AbortSignal) => {
     const sp = new URLSearchParams({
       action: 'search', q, source: source.key,
-      sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',
+      sourceUrl: source.url, sourceType: source.type,
+      server: source.server || (source.type === 'lx' ? 'wy' : 'netease'),
     });
     return request<MusicSearchResponse>(`/api/music?${sp.toString()}`, { signal });
   },
 
   /** 取播放地址（meting 服务端直接拼 302 地址，gdstudio 服务端代查后返回直链） */
-  musicUrl: (song: MusicSong, source: MusicSourceConfig, signal?: AbortSignal) => {
+  musicUrl: async (song: MusicSong, source: MusicSourceConfig, signal?: AbortSignal) => {
+    // lx 洛雪音源：脚本在浏览器沙箱运行取链，不经 /api/music
+    if (source.type === 'lx') return { url: await lxMusicUrl(song, source) };
     const sp = new URLSearchParams({
       action: 'url', id: song.urlId || song.id, source: source.key,
       sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',
@@ -357,6 +361,20 @@ export const api = {
 
   /** 取歌词文本（LRC 原文）；失败返回空串不打扰播放 */
   musicLrc: async (song: MusicSong, source: MusicSourceConfig, signal?: AbortSignal): Promise<string> => {
+    if (source.type === 'lx') {
+      // 多数 LX 脚本只做 musicUrl；lyric 不支持时网易平台回退 Meting 歌词
+      try {
+        const text = await lxLyric(song, source);
+        if (text) return text;
+      } catch { /* 继续回退 */ }
+      if ((source.server || 'wy') !== 'wy') return '';
+      const sp = new URLSearchParams({
+        action: 'lrc', id: song.songmid || song.id, source: 'envmusic_0',
+        sourceUrl: 'https://api.injahow.cn/meting/', sourceType: 'meting', server: 'netease',
+      });
+      const res = await fetch(`/api/music?${sp.toString()}`, { signal });
+      return res.ok ? res.text() : '';
+    }
     const sp = new URLSearchParams({
       action: 'lrc', id: song.lyricId || song.id, source: source.key,
       sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',

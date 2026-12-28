@@ -4,7 +4,7 @@ import type { BookCollectionConfig, LiveSourceConfig, MusicSourceConfig, SourceC
  * 预置采集站与直播源：优先从 SOURCES_SUBSCRIPTION_URL 订阅 JSON 远程读取，
  * 格式 { name, version, sources: [{ name, url, detail?, isAdult? }],
  *        liveSources: [{ name, url, epg? }],
- *        musicSources: [{ name, url, type: 'meting' | 'gdstudio', server? }],
+ *        musicSources: [{ name, url, type: 'meting' | 'gdstudio' | 'lx', server? }],
  *        bookSources: [{ name, url }] }（url 指向 Legado 书源合集 JSON）
  * （sources 也兼容直接给数组，此时无直播源）。
  * 结果在服务端缓存 10 分钟（点播与直播共用同一次拉取），订阅更新后
@@ -104,8 +104,8 @@ export function parseMusicSources(parsed: unknown): MusicSourceConfig[] | null {
     if (typeof url !== 'string' || !/^https?:\/\//.test(url.trim())) {
       throw new Error(`音乐源第 ${i + 1} 项的 url 必须以 http:// 或 https:// 开头`);
     }
-    if (type !== 'meting' && type !== 'gdstudio') {
-      throw new Error(`音乐源第 ${i + 1} 项的 type 必须是 meting 或 gdstudio`);
+    if (type !== 'meting' && type !== 'gdstudio' && type !== 'lx') {
+      throw new Error(`音乐源第 ${i + 1} 项的 type 必须是 meting、gdstudio 或 lx`);
     }
     return {
       key: `envmusic_${i}`,

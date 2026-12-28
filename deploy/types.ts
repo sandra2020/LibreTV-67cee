@@ -244,17 +244,17 @@ export interface LiveEpgResponse {
 
 // —— 音乐 ——
 
-/** 音乐源类型：meting（Meting API 基址）/ gdstudio（GDStudio api.php 基址） */
-export type MusicSourceType = 'meting' | 'gdstudio';
+/** 音乐源类型：meting / gdstudio（接口基址）/ lx（洛雪音源脚本 .js 地址，浏览器沙箱运行） */
+export type MusicSourceType = 'meting' | 'gdstudio' | 'lx';
 
 /** 音乐源配置（订阅预置或用户自加） */
 export interface MusicSourceConfig {
   key: string;
   name: string;
-  /** meting 基址如 https://api.injahow.cn/meting/ ；gdstudio 基址如 https://music-api.gdstudio.xyz/api.php */
+  /** meting/gdstudio 为接口基址；lx 为洛雪音源脚本地址（.js） */
   url: string;
   type: MusicSourceType;
-  /** 平台标识，默认 netease（meting 的 server / gdstudio 的 source 参数） */
+  /** 平台标识：meting/gdstudio 默认 netease；lx 为 wy/kw/kg/tx/mg，默认 wy */
   server?: string;
 }
 
@@ -267,6 +267,10 @@ export interface MusicSong {
   pic?: string;
   /** 时长（秒） */
   duration?: number;
+  /** lx 专用：平台歌曲标识（wy/kw/tx 用 songmid，kg 用 hash） */
+  songmid?: string;
+  hash?: string;
+  albumId?: string;
   /** gdstudio 专用：播放/歌词/封面各自的 id（缺失时回退 id） */
   urlId?: string;
   lyricId?: string;

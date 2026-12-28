@@ -43,7 +43,7 @@ export function MusicSourceManager() {
         title="音乐源"
         hint={
           rows.length === 0
-            ? 'Meting / GDStudio 接口 · /music 页面播放'
+            ? 'Meting / GDStudio / 洛雪音源 · /music 页面播放'
             : `共 ${rows.length} 个${hiddenDupes > 0 ? `（${hiddenDupes} 个自加源与预置同地址已隐藏）` : ''}`
         }
         extra={
@@ -78,7 +78,7 @@ export function MusicSourceManager() {
         <EmptyState
           icon="link"
           title="还没有音乐源"
-          description="添加一个 Meting 基址（如 https://api.injahow.cn/meting/）或 GDStudio api.php 基址即可在「音乐」页搜索播放；部署者也可通过订阅 JSON 的 musicSources 预置。"
+          description="添加 Meting/GDStudio 接口基址，或洛雪音源脚本地址（.js），即可在「音乐」页搜索播放；部署者也可通过订阅 JSON 的 musicSources 预置。"
           action={
             <button className="btn-primary btn-sm" onClick={() => setAdding(true)}>
               添加第一个音乐源
@@ -117,7 +117,7 @@ export function MusicSourceManager() {
                         </span>
                       )}
                       <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent align-middle">
-                        {row.type === 'meting' ? 'Meting' : 'GDStudio'}
+                        {row.type === 'meting' ? 'Meting' : row.type === 'lx' ? '洛雪' : 'GDStudio'}
                       </span>
                     </div>
                     <div className="text-[11px] text-faint truncate" title={row.url}>
@@ -155,9 +155,10 @@ export function MusicSourceManager() {
       )}
 
       <p className="mt-3 text-[11px] leading-relaxed text-faint">
-        Meting 源填基址（如 https://api.injahow.cn/meting/），搜索走网易云、播放与歌词走
-        Meting；GDStudio 源填 api.php 基址（如 https://music-api.gdstudio.xyz/api.php），
-        搜索/播放/歌词都走该接口。平台默认 netease，可按需改 server。
+        Meting 源填基址，搜索走网易云；GDStudio 源填 api.php 基址。
+        洛雪源填音源脚本地址（.js，如聚合源 juhe.js），脚本在浏览器沙箱运行取链，
+        网络请求经服务端代理且只放行脚本声明的域名；平台选 wy（网易）或 kw（酷我）搜索，
+        播放由脚本按平台取链。订阅 JSON 的 musicSources 里 type 填 &quot;lx&quot;、server 填平台即可预置。
       </p>
     </section>
   );
@@ -214,7 +215,7 @@ function MusicSourceFormInner({
       name: name.trim() || hostnameOf(trimmedUrl),
       url: trimmedUrl,
       type,
-      server: server.trim() || undefined,
+      server: server.trim() || (type === 'lx' ? 'wy' : undefined),
     });
   };
 
@@ -233,7 +234,9 @@ function MusicSourceFormInner({
         placeholder={
           type === 'meting'
             ? 'Meting 基址，如 https://api.injahow.cn/meting/'
-            : 'GDStudio 基址，如 https://music-api.gdstudio.xyz/api.php'
+            : type === 'lx'
+              ? '洛雪音源脚本地址，如 https://…/juhe.js'
+              : 'GDStudio 基址，如 https://music-api.gdstudio.xyz/api.php'
         }
         value={url}
         onChange={(e) => setUrl(e.target.value)}
@@ -247,14 +250,30 @@ function MusicSourceFormInner({
         >
           <option value="meting">Meting</option>
           <option value="gdstudio">GDStudio</option>
+          <option value="lx">洛雪音源</option>
         </select>
-        <input
-          className="input flex-1"
-          aria-label="平台 server"
-          placeholder="平台（默认 netease）"
-          value={server}
-          onChange={(e) => setServer(e.target.value)}
-        />
+        {type === 'lx' ? (
+          <select
+            className="input flex-1"
+            aria-label="洛雪平台"
+            value={server || 'wy'}
+            onChange={(e) => setServer(e.target.value)}
+          >
+            <option value="wy">网易 wy</option>
+            <option value="kw">酷我 kw</option>
+            <option value="kg">酷狗 kg（暂无搜索）</option>
+            <option value="tx">QQ tx（暂无搜索）</option>
+            <option value="mg">咪咕 mg（暂无搜索）</option>
+          </select>
+        ) : (
+          <input
+            className="input flex-1"
+            aria-label="平台 server"
+            placeholder="平台（默认 netease）"
+            value={server}
+            onChange={(e) => setServer(e.target.value)}
+          />
+        )}
       </div>
       <div className="flex justify-end gap-2">
         <button className="btn-ghost btn-sm" onClick={onCancel}>
