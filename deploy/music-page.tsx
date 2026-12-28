@@ -60,6 +60,13 @@ export default function MusicPage() {
   /** 当前列表实际使用的源（切换源后旧列表仍按原源取播放地址/歌词） */
   const [songsSource, setSongsSource] = useState<MusicSourceConfig | null>(null);
   const [searching, setSearching] = useState(false);
+  const [view, setView] = useState<'rec' | 'search'>('rec');
+  const [recCat, setRecCat] = useState('hot');
+  const [recPage, setRecPage] = useState(1);
+  const [recPageCount, setRecPageCount] = useState(1);
+  const [recSongs, setRecSongs] = useState<MusicSong[]>([]);
+  const [recLoading, setRecLoading] = useState(false);
+  const [recError, setRecError] = useState('');
   const [searched, setSearched] = useState(false);
   const [error, setError] = useState('');
 
@@ -91,6 +98,7 @@ export default function MusicPage() {
         return;
       }
       setSearching(true);
+      setView('search');
       setError('');
       try {
         const res = await api.musicSearch(q, source);
@@ -110,9 +118,32 @@ export default function MusicPage() {
     [source, toast]
   );
 
+
+  // 推荐榜单：默认展示，分类/翻页/换源时拉取（16 首/页）
+  useEffect(() => {
+    if (!source || view !== 'rec') return;
+    let cancelled = false;
+    setRecLoading(true);
+    setRecError('');
+    api.musicRecommend(recCat, recPage, source)
+      .then((res) => {
+        if (cancelled) return;
+        setRecSongs(res.list);
+        setRecPageCount(res.pageCount);
+      })
+      .catch((err) => {
+        if (!cancelled) setRecError(err instanceof Error ? err.message : '推荐加载失败');
+      })
+      .finally(() => { if (!cancelled) setRecLoading(false); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recCat, recPage, source?.key, view]);
+
   const playAt = useCallback(
-    async (index: number) => {
-      const song = songs[index];
+    async (index: number, listOverride?: MusicSong[]) => {
+      const list = listOverride ?? songs;
+      const song = list[index];
+      if (listOverride) { setSongs(listOverride); setSongsSource(source); }
       const src = songsSource ?? source;
       if (!song || !src) return;
       const token = ++playTokenRef.current;
@@ -229,10 +260,10 @@ export default function MusicPage() {
   return (
     <div className="min-h-screen flex flex-col">
       <Header />
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 pb-56">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 pb-56">
         <h1 className="text-xl font-bold text-content mb-1">音乐</h1>
         <p className="text-sm text-muted mb-4">
-          搜索歌曲点播，歌词同步高亮。音乐源可在设置 → 源管理 → 音乐源增删。
+          推荐榜单点播，或搜索歌曲。音乐源可在设置 → 源管理 → 音乐源增删。
         </p>
 
         <form
@@ -268,6 +299,62 @@ export default function MusicPage() {
           </button>
         </form>
 
+
+        {view === 'rec' ? (
+          <>
+            <div className="flex flex-wrap gap-2 mb-4">
+              {[['hot','热歌榜'],['new','新歌榜'],['rising','飙升榜'],['pick','精选榜']].map(([k,label]) => (
+                <button key={k} type="button"
+                  onClick={() => { setRecCat(k); setRecPage(1); }}
+                  className={cn('px-3.5 py-1.5 rounded-full text-sm transition-all',
+                    recCat === k ? 'bg-gradient-to-r from-blue-500 to-purple-500 text-white shadow-lg shadow-purple-500/25' : 'bg-chip text-muted hover:text-content hover:-translate-y-0.5')}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {recError ? (
+              <div className="rounded-lg bg-card p-4 text-sm text-muted">推荐加载失败：{recError}</div>
+            ) : recLoading && recSongs.length === 0 ? (
+              <div className="flex justify-center py-16"><Spinner size="lg" /></div>
+            ) : (
+              <>
+                <div className={cn('grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-2.5', recLoading && 'opacity-60')}>
+                  {recSongs.map((song, i) => {
+                    const active = songsSource?.key === source?.key && currentSong?.id === song.id && songs[currentIndex]?.id === song.id;
+                    return (
+                      <button key={`${song.id}-${i}`} type="button" onClick={() => void playAt(i, recSongs)}
+                        className="group text-left rounded-xl bg-card overflow-hidden transition-all hover:-translate-y-1 hover:shadow-xl hover:ring-1 hover:ring-accent/50">
+                        <span className="relative block aspect-square bg-chip overflow-hidden">
+                          {song.pic ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={song.pic} alt="" loading="lazy" referrerPolicy="no-referrer" className="w-full h-full object-cover transition-transform group-hover:scale-105" />
+                          ) : (
+                            <span className="w-full h-full flex items-center justify-center text-3xl text-faint">♪</span>
+                          )}
+                          <span className="absolute top-1.5 left-1.5 text-[10px] font-bold bg-black/60 text-white rounded px-1.5 py-0.5">{(recPage - 1) * 16 + i + 1}</span>
+                          {active && <span className="absolute inset-0 bg-accent/25 flex items-center justify-center text-white text-sm font-semibold">{loadingSong ? '加载中' : playing ? '播放中' : '已暂停'}</span>}
+                        </span>
+                        <span className="block p-2">
+                          <span className={cn('block text-[13px] font-medium truncate', active ? 'text-accent' : 'text-content')}>{song.name}</span>
+                          <span className="block text-xs text-muted truncate mt-0.5">{song.artist}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-end gap-1.5 mt-5">
+                  <button type="button" disabled={recPage <= 1 || recLoading} onClick={() => setRecPage((v) => v - 1)}
+                    className="px-3 py-1.5 rounded-lg bg-chip text-sm text-muted disabled:opacity-40 hover:text-content">上一页</button>
+                  <span className="text-sm text-muted px-1 tabular-nums">{recPage} / {recPageCount}</span>
+                  <button type="button" disabled={recPage >= recPageCount || recLoading} onClick={() => setRecPage((v) => v + 1)}
+                    className="px-3 py-1.5 rounded-lg bg-chip text-sm text-muted disabled:opacity-40 hover:text-content">下一页</button>
+                </div>
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <button type="button" onClick={() => setView('rec')} className="text-sm text-accent mb-3">← 返回推荐</button>
         {error && (
           <div className="rounded-lg bg-card p-4 text-sm text-muted mb-4">
             搜索失败：{error}
@@ -340,6 +427,8 @@ export default function MusicPage() {
           <p className="text-sm text-muted py-10 text-center">
             输入歌名或歌手开始搜索{source ? `（当前源：${source.name}）` : ''}。
           </p>
+        )}
+          </>
         )}
 
       </main>

@@ -348,44 +348,23 @@ export const api = {
     return request<MusicSearchResponse>(`/api/music?${sp.toString()}`, { signal });
   },
 
+
+  /** 音乐推荐榜单（/api/music?action=recommend）：cat=hot/new/rising/pick，16 首/页 */
+  musicRecommend: (cat: string, page: number, source: MusicSourceConfig, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'recommend', cat, page: String(page), source: source.key,
+      sourceUrl: source.url, sourceType: source.type,
+      server: source.server || (source.type === 'lx' ? 'wy' : 'netease'),
+    });
+    return request<{ list: MusicSong[]; total: number; page: number; pageCount: number }>(
+      `/api/music?${sp.toString()}`, { signal }
+    );
+  },
+
   /** 取播放地址（meting 服务端直接拼 302 地址，gdstudio 服务端代查后返回直链） */
   musicUrl: async (song: MusicSong, source: MusicSourceConfig, signal?: AbortSignal) => {
-    // lx 洛雪音源：脚本在浏览器沙箱运行取链（只取 128k mp3，FLAC 判定不可播）
-    if (source.type === 'lx') {
-      try {
-        return { url: await lxMusicUrl(song, source) };
-      } catch (lxErr) {
-        // 兜底 1：酷我歌曲走酷我官方 mp3 直链（服务端 action=kwurl，实测 206 audio/mpeg）
-        if ((song.platform || source.server) === 'kw') {
-          const sp = new URLSearchParams({ action: 'kwurl', id: song.songmid || song.id });
-          const r = await request<{ url: string }>(`/api/music?${sp.toString()}`, { signal })
-            .catch(() => null);
-          if (r?.url) return r;
-        }
-        // 兜底 2：Meting 网易云 mp3。wy 歌曲 id 即网易云 id 直接拼；
-        // kw 歌曲先按歌名+歌手搜网易云匹配同名曲（搜索被风控则放弃）
-        let neteaseId = (song.platform || source.server) === 'wy' ? song.songmid || song.id : '';
-        if (!neteaseId) {
-          const sp = new URLSearchParams({
-            action: 'search', q: `${song.name} ${song.artist}`.trim(),
-            source: 'envmusic_0', sourceUrl: 'https://api.injahow.cn/meting/',
-            sourceType: 'meting', server: 'netease',
-          });
-          const found = await request<MusicSearchResponse>(`/api/music?${sp.toString()}`, { signal })
-            .catch(() => null);
-          const hit = found?.list.find((x) => x.name === song.name) ?? found?.list[0];
-          neteaseId = hit?.id || '';
-        }
-        if (neteaseId) {
-          const sp = new URLSearchParams({
-            action: 'url', id: neteaseId, source: 'envmusic_0',
-            sourceUrl: 'https://api.injahow.cn/meting/', sourceType: 'meting', server: 'netease',
-          });
-          return request<{ url: string }>(`/api/music?${sp.toString()}`, { signal });
-        }
-        throw lxErr;
-      }
-    }
+    // lx 洛雪音源：脚本在浏览器沙箱运行取链，不经 /api/music
+    if (source.type === 'lx') return { url: await lxMusicUrl(song, source) };
     const sp = new URLSearchParams({
       action: 'url', id: song.urlId || song.id, source: source.key,
       sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',

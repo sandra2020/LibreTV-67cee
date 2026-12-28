@@ -182,6 +182,73 @@ async function searchKuwo(q: string): Promise<MusicSong[]> {
   }).filter((s) => s.id && s.name);
 }
 
+
+// —— 推荐榜单：网易云官方榜（带封面）/ 酷我榜（kbangserver，实测可用） ——
+const REC_CATS: Record<string, { wy: string; kw: string }> = {
+  hot: { wy: '3778678', kw: '16' },
+  new: { wy: '3779629', kw: '17' },
+  rising: { wy: '19723756', kw: '93' },
+  pick: { wy: '71385702', kw: '158' },
+};
+const recCache = new Map<string, { at: number; list: MusicSong[] }>();
+
+async function recommendNetease(cat: string): Promise<MusicSong[]> {
+  const res = await fetchUpstream(
+    `https://music.163.com/api/v3/playlist/detail?id=${REC_CATS[cat].wy}&n=100`,
+    { referer: 'https://music.163.com', cookie: 'os=pc; appver=2.9.7; channel=netease', 'x-real-ip': '116.25.146.177' }
+  );
+  if (!res.ok) throw new Error(`网易云榜单 HTTP ${res.status}`);
+  const data = asRecord(await res.json().catch(() => null));
+  const tracks = asRecord(data.playlist).tracks;
+  if (!Array.isArray(tracks) || tracks.length === 0) throw new Error('网易云榜单无数据（可能被风控）');
+  return tracks.map((raw) => {
+    const t = asRecord(raw); const al = asRecord(t.al);
+    return {
+      id: String(t.id ?? ''), songmid: String(t.id ?? ''), platform: 'wy',
+      albumId: al.id != null ? String(al.id) : undefined,
+      name: String(t.name ?? ''), artist: artistText(t.ar),
+      album: typeof al.name === 'string' ? al.name : undefined,
+      pic: typeof al.picUrl === 'string' ? al.picUrl.replace(/^http:/, 'https:') + '?param=300y300' : undefined,
+      duration: typeof t.dt === 'number' ? Math.round(t.dt / 1000) : undefined,
+    };
+  }).filter((x) => x.id && x.name);
+}
+
+async function recommendKuwo(cat: string): Promise<MusicSong[]> {
+  const res = await fetchUpstream(
+    `http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=100&type=bang&data=content&id=${REC_CATS[cat].kw}&show_copyright_off=1&pcmp4=1`
+  );
+  if (!res.ok) throw new Error(`酷我榜单 HTTP ${res.status}`);
+  const data = asRecord(await res.json().catch(() => null));
+  const list = data.musiclist;
+  if (!Array.isArray(list) || list.length === 0) throw new Error('酷我榜单无数据');
+  return list.map((raw) => {
+    const t = asRecord(raw); const rid = String(t.id ?? '');
+    return {
+      id: rid, songmid: rid, platform: 'kw',
+      albumId: t.albumid != null ? String(t.albumid) : undefined,
+      name: String(t.name ?? ''), artist: String(t.artist ?? ''),
+      album: typeof t.album === 'string' && t.album ? t.album : undefined,
+      duration: t.song_duration != null ? Number(t.song_duration) || undefined : undefined,
+    };
+  }).filter((x) => x.id && x.name);
+}
+
+async function recommendList(cat: string, platform: string): Promise<MusicSong[]> {
+  const key = `${platform}:${cat}`;
+  const cached = recCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.list;
+  let list: MusicSong[];
+  if (platform === 'kw') {
+    list = await recommendKuwo(cat);
+  } else {
+    try { list = await recommendNetease(cat); }
+    catch { list = await recommendKuwo(cat); }
+  }
+  recCache.set(key, { at: Date.now(), list });
+  return list;
+}
+
 // —— LX 脚本拉取与请求代理 ——
 
 const LX_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
@@ -231,8 +298,8 @@ async function handleGet(req: Request) {
 
   const sp = new URL(req.url).searchParams;
   const action = sp.get('action') || '';
-  if (!['search', 'url', 'lrc', 'pic', 'lxscript', 'stream', 'kwurl'].includes(action)) {
-    return jsonError('无效的 action（search/url/lrc/pic/lxscript/stream/kwurl）', 400);
+  if (!['search', 'url', 'lrc', 'pic', 'lxscript', 'stream', 'kwurl', 'recommend'].includes(action)) {
+    return jsonError('无效的 action（search/url/lrc/pic/lxscript/stream/kwurl/recommend）', 400);
   }
   if (action === 'lxscript') {
     const scriptUrl = (sp.get('sourceUrl') || '').trim();
@@ -302,6 +369,23 @@ async function handleGet(req: Request) {
   const source = await resolveSource(sp);
   if (!source) return jsonError('无效的音乐源', 400);
   const server = source.server || 'netease';
+
+
+  if (action === 'recommend') {
+    const catRaw = sp.get('cat') || 'hot';
+    const cat = REC_CATS[catRaw] ? catRaw : 'hot';
+    const page = Math.max(1, Math.min(20, Number(sp.get('page')) || 1));
+    // 当前源平台：lx-kw 用酷我榜，其余网易云榜（失败切酷我）
+    const platform = source.type === 'lx' && server === 'kw' ? 'kw' : 'wy';
+    try {
+      const all = await recommendList(cat, platform);
+      const pageCount = Math.max(1, Math.ceil(all.length / 16));
+      const list = all.slice((page - 1) * 16, page * 16);
+      return NextResponse.json({ list, total: all.length, page, pageCount });
+    } catch (err) {
+      return jsonError(err instanceof Error ? err.message : '推荐榜单加载失败', 502);
+    }
+  }
 
   if (action === 'search') {
     const q = (sp.get('q') || '').trim().slice(0, 100);
