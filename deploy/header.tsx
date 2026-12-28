@@ -166,6 +166,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/music" active={pathname === '/music'}>
               音乐
             </HeaderLink>
+            <HeaderLink href="/novel" active={pathname === '/novel'}>
+              小说
+            </HeaderLink>
             <HeaderLink href="/about" active={pathname === '/about'}>
               关于
             </HeaderLink>
@@ -231,6 +234,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               </MenuRow>
               <MenuRow href="/music" active={pathname === '/music'} icon="link" onNavigate={closeMenu}>
                 音乐
+              </MenuRow>
+              <MenuRow href="/novel" active={pathname === '/novel'} icon="link" onNavigate={closeMenu}>
+                小说
               </MenuRow>
               <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
                 关于

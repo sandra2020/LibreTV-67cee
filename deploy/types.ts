@@ -182,6 +182,8 @@ export interface AuthStatusResponse {
   defaultLiveSources: LiveSourceConfig[];
   /** 订阅 musicSources 预置的音乐源（无字段时服务端回退内置 Meting 网易云）；老服务端可能缺失，故可选 */
   defaultMusicSources?: MusicSourceConfig[];
+  /** 订阅 bookSources 预置的书源合集地址（无字段时服务端回退默认合集）；老服务端可能缺失，故可选 */
+  defaultBookCollections?: BookCollectionConfig[];
   /** 部署者通过 DEFAULT_SUBSCRIPTIONS 环境变量预置的 SourceList 订阅链接（未配置时为空数组） */
   defaultSubscriptions: { url: string; name?: string; refreshDays?: number }[];
   /** 部署者通过 DEFAULT_RECOMMEND_SOURCE 环境变量指定的首页推荐数据源默认值（未配置时为 null） */
@@ -273,6 +275,62 @@ export interface MusicSong {
 
 export interface MusicSearchResponse {
   list: MusicSong[];
+}
+
+// —— 小说 / 书源 ——
+
+/** 书源合集配置：指向 Legado 格式书源 JSON 数组的地址（订阅预置或用户自加） */
+export interface BookCollectionConfig {
+  key: string;
+  name: string;
+  /** Legado 书源合集 JSON 地址 */
+  url: string;
+}
+
+/** 合集展开后的单个书源（服务端解析合集后下发，规则不下发到客户端） */
+export interface BookSourceInfo {
+  /** 合集地址 + 书源名，服务端据此定位规则 */
+  collection: string;
+  name: string;
+  group?: string;
+  /** 合集里标记的成人源（黄色过滤开启时隐藏） */
+  adult?: boolean;
+}
+
+export interface NovelBook {
+  name: string;
+  author?: string;
+  cover?: string;
+  intro?: string;
+  kind?: string;
+  lastChapter?: string;
+  wordCount?: string;
+  bookUrl: string;
+}
+
+export interface NovelSearchResponse {
+  list: NovelBook[];
+}
+
+export interface NovelInfoResponse {
+  book: NovelBook;
+  tocUrl: string;
+}
+
+export interface NovelChapter {
+  name: string;
+  url: string;
+}
+
+export interface NovelTocResponse {
+  list: NovelChapter[];
+}
+
+export interface NovelContentResponse {
+  title?: string;
+  /** 正文纯文本段落 */
+  paragraphs: string[];
+  nextUrl?: string;
 }
 
 // —— 数据源订阅 ——

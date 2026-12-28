@@ -3,6 +3,7 @@ import { isPasswordConfigured, sessionFromCookieHeader } from '@/lib/auth';
 import { getEnvSources } from '@/lib/env-sources';
 import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvMusicSources } from '@/lib/env-music-sources';
+import { getEnvBookCollections } from '@/lib/env-book-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
@@ -24,6 +25,8 @@ export async function GET(req: Request) {
     defaultLiveSources: await getEnvLiveSources(),
     // 预置音乐源：订阅读取 musicSources，失败/无字段回退内置 Meting 网易云
     defaultMusicSources: await getEnvMusicSources(),
+    // 预置书源合集：订阅读取 bookSources，失败/无字段回退内置精选合集
+    defaultBookCollections: await getEnvBookCollections(),
     // 部署者通过 DEFAULT_SUBSCRIPTIONS 预置的 SourceList 订阅链接
     defaultSubscriptions: getEnvSubscriptions(),
     // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的首页推荐数据源默认值（未配置时为 null）

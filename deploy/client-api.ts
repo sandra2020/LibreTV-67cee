@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig, BookSourceInfo, NovelSearchResponse, NovelInfoResponse, NovelTocResponse, NovelContentResponse } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -365,6 +365,44 @@ export const api = {
     throwForAuthStatus(res);
     if (!res.ok) return '';
     return res.text();
+  },
+
+  /** 书源清单：展开预置合集 + 客户端自加合集（collections 传自加合集地址，逗号分隔） */
+  novelSources: (customCollections: string[], signal?: AbortSignal) => {
+    const sp = new URLSearchParams({ action: 'sources' });
+    if (customCollections.length > 0) sp.set('collections', customCollections.join(','));
+    return request<{ list: BookSourceInfo[]; failures: { collection: string; error: string }[] }>(
+      `/api/novel?${sp.toString()}`,
+      { signal }
+    );
+  },
+
+  novelSearch: (q: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'search', q, collection: source.collection, source: source.name,
+    });
+    return request<NovelSearchResponse>(`/api/novel?${sp.toString()}`, { signal });
+  },
+
+  novelInfo: (bookUrl: string, name: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'info', bookUrl, name, collection: source.collection, source: source.name,
+    });
+    return request<NovelInfoResponse>(`/api/novel?${sp.toString()}`, { signal });
+  },
+
+  novelToc: (tocUrl: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'toc', tocUrl, collection: source.collection, source: source.name,
+    });
+    return request<NovelTocResponse>(`/api/novel?${sp.toString()}`, { signal });
+  },
+
+  novelContent: (chapterUrl: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'content', chapterUrl, collection: source.collection, source: source.name,
+    });
+    return request<NovelContentResponse>(`/api/novel?${sp.toString()}`, { signal });
   },
 };
 

@@ -17,6 +17,7 @@ cp deploy/header.tsx /tmp/libretv-build/src/components/header.tsx
 cp deploy/source-manager.tsx /tmp/libretv-build/src/components/source-manager.tsx
 cp deploy/live-source-manager.tsx /tmp/libretv-build/src/components/live-source-manager.tsx
 cp deploy/music-source-manager.tsx /tmp/libretv-build/src/components/music-source-manager.tsx
+cp deploy/book-source-manager.tsx /tmp/libretv-build/src/components/book-source-manager.tsx
 cp deploy/subscription-sync.ts /tmp/libretv-build/src/lib/subscription-sync.ts
 cp deploy/site-footer.tsx /tmp/libretv-build/src/components/site-footer.tsx
 cp deploy/about-page.tsx /tmp/libretv-build/src/app/about/page.tsx
@@ -33,6 +34,12 @@ mkdir -p /tmp/libretv-build/src/app/api/music
 cp deploy/music-route.ts /tmp/libretv-build/src/app/api/music/route.ts
 mkdir -p /tmp/libretv-build/src/app/music
 cp deploy/music-page.tsx /tmp/libretv-build/src/app/music/page.tsx
+cp deploy/env-book-sources.ts /tmp/libretv-build/src/lib/env-book-sources.ts
+cp deploy/legado.ts /tmp/libretv-build/src/lib/legado.ts
+mkdir -p /tmp/libretv-build/src/app/api/novel
+cp deploy/novel-route.ts /tmp/libretv-build/src/app/api/novel/route.ts
+mkdir -p /tmp/libretv-build/src/app/novel
+cp deploy/novel-page.tsx /tmp/libretv-build/src/app/novel/page.tsx
 mkdir -p /tmp/libretv-build/src/app/api/status
 cp deploy/status-route.ts /tmp/libretv-build/src/app/api/status/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/

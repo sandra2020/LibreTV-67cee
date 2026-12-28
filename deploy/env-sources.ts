@@ -1,10 +1,11 @@
-import type { LiveSourceConfig, MusicSourceConfig, SourceConfig } from './types';
+import type { BookCollectionConfig, LiveSourceConfig, MusicSourceConfig, SourceConfig } from './types';
 
 /**
  * 预置采集站与直播源：优先从 SOURCES_SUBSCRIPTION_URL 订阅 JSON 远程读取，
  * 格式 { name, version, sources: [{ name, url, detail?, isAdult? }],
  *        liveSources: [{ name, url, epg? }],
- *        musicSources: [{ name, url, type: 'meting' | 'gdstudio', server? }] }
+ *        musicSources: [{ name, url, type: 'meting' | 'gdstudio', server? }],
+ *        bookSources: [{ name, url }] }（url 指向 Legado 书源合集 JSON）
  * （sources 也兼容直接给数组，此时无直播源）。
  * 结果在服务端缓存 10 分钟（点播与直播共用同一次拉取），订阅更新后
  * 最多 10 分钟生效；拉取失败时用上次成功结果，再失败回退到
@@ -25,6 +26,8 @@ interface SubscriptionData {
   liveSources: LiveSourceConfig[] | null;
   /** null = 订阅里没有 musicSources 字段，音乐源回退内置默认 */
   musicSources: MusicSourceConfig[] | null;
+  /** null = 订阅里没有 bookSources 字段，书源合集回退内置默认 */
+  bookCollections: BookCollectionConfig[] | null;
 }
 
 let cache: { at: number; data: SubscriptionData } | null = null;
@@ -114,6 +117,27 @@ export function parseMusicSources(parsed: unknown): MusicSourceConfig[] | null {
   });
 }
 
+/** 解析书源合集数组；无字段/空数组返回 null（回退内置默认），格式错误抛错由调用方处理 */
+export function parseBookCollections(parsed: unknown): BookCollectionConfig[] | null {
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : (parsed as { bookSources?: unknown })?.bookSources;
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  return arr.map((item, i) => {
+    if (typeof item !== 'object' || item === null) {
+      throw new Error(`书源合集第 ${i + 1} 项不是对象`);
+    }
+    const { name, url } = item as Record<string, unknown>;
+    if (typeof name !== 'string' || !name.trim()) {
+      throw new Error(`书源合集第 ${i + 1} 项缺少 name`);
+    }
+    if (typeof url !== 'string' || !/^https?:\/\//.test(url.trim())) {
+      throw new Error(`书源合集第 ${i + 1} 项的 url 必须以 http:// 或 https:// 开头`);
+    }
+    return { key: `envbook_${i}`, name: name.trim(), url: url.trim() };
+  });
+}
+
 function fallbackSources(): SourceConfig[] {
   const raw = process.env.DEFAULT_SOURCES;
   if (raw && raw.trim()) {
@@ -127,7 +151,7 @@ function fallbackSources(): SourceConfig[] {
 }
 
 function fallbackData(): SubscriptionData {
-  return { sources: fallbackSources(), liveSources: null, musicSources: null };
+  return { sources: fallbackSources(), liveSources: null, musicSources: null, bookCollections: null };
 }
 
 async function fetchSubscription(url: string): Promise<SubscriptionData> {
@@ -152,7 +176,13 @@ async function fetchSubscription(url: string): Promise<SubscriptionData> {
     // 音乐源格式坏不拖垮点播源：只回退音乐源
     console.warn('[sandrass] 订阅 musicSources 解析失败，音乐源回退内置默认：', err instanceof Error ? err.message : err);
   }
-  return { sources, liveSources, musicSources };
+  let bookCollections: BookCollectionConfig[] | null = null;
+  try {
+    bookCollections = parseBookCollections(parsed);
+  } catch (err) {
+    console.warn('[sandrass] 订阅 bookSources 解析失败，书源合集回退内置默认：', err instanceof Error ? err.message : err);
+  }
+  return { sources, liveSources, musicSources, bookCollections };
 }
 
 async function getSubscriptionData(): Promise<SubscriptionData> {
@@ -188,4 +218,9 @@ export async function getSubscriptionLiveSources(): Promise<LiveSourceConfig[] |
 /** 订阅里的音乐源；订阅无 musicSources 字段或拉取失败时返回 null，由调用方回退内置默认 */
 export async function getSubscriptionMusicSources(): Promise<MusicSourceConfig[] | null> {
   return (await getSubscriptionData()).musicSources;
+}
+
+/** 订阅里的书源合集；订阅无 bookSources 字段或拉取失败时返回 null，由调用方回退内置默认 */
+export async function getSubscriptionBookCollections(): Promise<BookCollectionConfig[] | null> {
+  return (await getSubscriptionData()).bookCollections;
 }
