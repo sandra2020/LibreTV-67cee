@@ -211,7 +211,7 @@ export default function MusicPage() {
   return (
     <div className="min-h-screen flex flex-col">
       <Header />
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 pb-36">
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 pb-56">
         <h1 className="text-xl font-bold text-content mb-1">音乐</h1>
         <p className="text-sm text-muted mb-4">
           搜索歌曲点播，歌词同步高亮。音乐源可在设置 → 源管理 → 音乐源增删。
@@ -324,36 +324,6 @@ export default function MusicPage() {
           </p>
         )}
 
-        {currentSong && (
-          <section className="mt-6 rounded-lg bg-card p-4">
-            <h2 className="text-sm font-semibold text-content truncate">
-              {currentSong.name}
-              <span className="ml-2 text-xs font-normal text-muted">{currentSong.artist}</span>
-            </h2>
-            {lrcLines.length > 0 ? (
-              <div
-                ref={lrcBoxRef}
-                className="relative mt-3 h-56 overflow-y-auto pr-1 space-y-1.5 text-center"
-              >
-                {lrcLines.map((line, i) => (
-                  <p
-                    key={`${line.time}-${i}`}
-                    className={cn(
-                      'text-sm leading-relaxed transition-colors',
-                      i === activeLine ? 'text-accent font-semibold' : 'text-muted'
-                    )}
-                  >
-                    {line.text}
-                  </p>
-                ))}
-              </div>
-            ) : (
-              <p className="mt-3 text-xs text-faint text-center py-6">
-                {loadingSong ? '加载中...' : '暂无歌词'}
-              </p>
-            )}
-          </section>
-        )}
       </main>
       <SiteFooter />
 
@@ -362,34 +332,54 @@ export default function MusicPage() {
         <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center gap-2 sm:gap-3">
           <button
             type="button"
-            className="btn-ghost btn-sm shrink-0"
+            className="btn-ghost shrink-0 w-10 h-10 !rounded-full flex items-center justify-center"
             onClick={() => step(-1)}
             disabled={songs.length === 0}
             aria-label="上一首"
             title="上一首"
           >
-            上一首
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>
           </button>
           <button
             type="button"
-            className="btn-primary btn-sm shrink-0 min-w-[64px]"
+            className="btn-primary shrink-0 w-11 h-11 !rounded-full flex items-center justify-center"
             onClick={togglePlay}
             disabled={!currentSong}
             aria-label={playing ? '暂停' : '播放'}
+            title={playing ? '暂停' : '播放'}
           >
-            {loadingSong ? '加载中' : playing ? '暂停' : '播放'}
+            {loadingSong ? (
+              <svg viewBox="0 0 24 24" className="w-5 h-5 animate-spin" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round"/></svg>
+            ) : playing ? (
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+            ) : (
+              <svg viewBox="0 0 24 24" className="w-5 h-5 translate-x-[1px]" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+            )}
           </button>
           <button
             type="button"
-            className="btn-ghost btn-sm shrink-0"
+            className="btn-ghost shrink-0 w-10 h-10 !rounded-full flex items-center justify-center"
             onClick={() => step(1)}
             disabled={songs.length === 0}
             aria-label="下一首"
             title="下一首"
           >
-            下一首
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
           </button>
           <div className="flex-1 min-w-0">
+            {currentSong && (
+              lrcLines.length > 0 ? (
+                <div ref={lrcBoxRef} className="relative h-[54px] overflow-y-auto mb-1 text-center [mask-image:linear-gradient(to_bottom,transparent,black_25%,black_75%,transparent)]">
+                  {lrcLines.map((line, i) => (
+                    <p key={`${line.time}-${i}`} className={cn('text-[13px] leading-[18px] transition-colors truncate', i === activeLine ? 'text-accent font-semibold' : 'text-muted/70')}>
+                      {line.text}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <div className="h-[54px] mb-1 flex items-center justify-center text-xs text-faint">{loadingSong ? '加载中...' : '暂无歌词'}</div>
+              )
+            )}
             <div className="text-xs text-content truncate">
               {currentSong ? `${currentSong.name} · ${currentSong.artist}` : '未选择歌曲'}
             </div>
