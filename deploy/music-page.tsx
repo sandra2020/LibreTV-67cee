@@ -71,6 +71,10 @@ export default function MusicPage() {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.9);
   const [lrcLines, setLrcLines] = useState<LrcLine[]>([]);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeatOne, setRepeatOne] = useState(false);
+  const [showLrc, setShowLrc] = useState(true);
+  const [showPlaylist, setShowPlaylist] = useState(false);
   const playTokenRef = useRef(0);
   const candidatesRef = useRef<string[]>([]);
   const candidateIdxRef = useRef(0);
@@ -177,12 +181,26 @@ export default function MusicPage() {
   const step = useCallback(
     (dir: 1 | -1) => {
       if (songs.length === 0) return;
-      const next =
-        currentIndex < 0 ? 0 : (currentIndex + dir + songs.length) % songs.length;
+      let next: number;
+      if (dir === 1 && shuffle && songs.length > 1) {
+        do {
+          next = Math.floor(Math.random() * songs.length);
+        } while (next === currentIndex);
+      } else {
+        next = currentIndex < 0 ? 0 : (currentIndex + dir + songs.length) % songs.length;
+      }
       void playAt(next);
     },
-    [songs.length, currentIndex, playAt]
+    [songs.length, currentIndex, playAt, shuffle]
   );
+
+  const handleEnded = useCallback(() => {
+    if (repeatOne && currentIndex >= 0) {
+      void playAt(currentIndex);
+    } else {
+      step(1);
+    }
+  }, [repeatOne, currentIndex, playAt, step]);
 
   const togglePlay = () => {
     const audio = audioRef.current;
@@ -327,67 +345,44 @@ export default function MusicPage() {
       </main>
       <SiteFooter />
 
-      {/* 底部播放器 */}
-      <div className="fixed bottom-0 inset-x-0 z-40 header-glass border-t border-line/60 pb-[env(safe-area-inset-bottom)]">
-        <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            className="btn-ghost shrink-0 w-10 h-10 !rounded-full flex items-center justify-center"
-            onClick={() => step(-1)}
-            disabled={songs.length === 0}
-            aria-label="上一首"
-            title="上一首"
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>
-          </button>
-          <button
-            type="button"
-            className="btn-primary shrink-0 w-11 h-11 !rounded-full flex items-center justify-center"
-            onClick={togglePlay}
-            disabled={!currentSong}
-            aria-label={playing ? '暂停' : '播放'}
-            title={playing ? '暂停' : '播放'}
-          >
-            {loadingSong ? (
-              <svg viewBox="0 0 24 24" className="w-5 h-5 animate-spin" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round"/></svg>
-            ) : playing ? (
-              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+      {/* 底部悬浮胶囊播放器 */}
+      <div className="fixed bottom-0 inset-x-0 z-40 px-3 sm:px-6 pb-[max(env(safe-area-inset-bottom),12px)] pointer-events-none">
+        <div className="max-w-4xl mx-auto pointer-events-auto">
+          {showLrc && currentSong && (
+            lrcLines.length > 0 ? (
+              <div ref={lrcBoxRef} className="relative h-[54px] overflow-y-auto mb-1.5 text-center [mask-image:linear-gradient(to_bottom,transparent,black_25%,black_75%,transparent)]">
+                {lrcLines.map((line, i) => (
+                  <p key={`${line.time}-${i}`} className={cn('text-[13px] leading-[18px] transition-colors truncate drop-shadow', i === activeLine ? 'text-accent font-semibold' : 'text-muted/80')}>
+                    {line.text}
+                  </p>
+                ))}
+              </div>
             ) : (
-              <svg viewBox="0 0 24 24" className="w-5 h-5 translate-x-[1px]" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-            )}
-          </button>
-          <button
-            type="button"
-            className="btn-ghost shrink-0 w-10 h-10 !rounded-full flex items-center justify-center"
-            onClick={() => step(1)}
-            disabled={songs.length === 0}
-            aria-label="下一首"
-            title="下一首"
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
-          </button>
-          <div className="flex-1 min-w-0">
-            {currentSong && (
-              lrcLines.length > 0 ? (
-                <div ref={lrcBoxRef} className="relative h-[54px] overflow-y-auto mb-1 text-center [mask-image:linear-gradient(to_bottom,transparent,black_25%,black_75%,transparent)]">
-                  {lrcLines.map((line, i) => (
-                    <p key={`${line.time}-${i}`} className={cn('text-[13px] leading-[18px] transition-colors truncate', i === activeLine ? 'text-accent font-semibold' : 'text-muted/70')}>
-                      {line.text}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <div className="h-[54px] mb-1 flex items-center justify-center text-xs text-faint">{loadingSong ? '加载中...' : '暂无歌词'}</div>
-              )
-            )}
-            <div className="text-xs text-content truncate">
-              {currentSong ? `${currentSong.name} · ${currentSong.artist}` : '未选择歌曲'}
+              <div className="h-[54px] mb-1.5 flex items-center justify-center text-xs text-faint">{loadingSong ? '加载中...' : '暂无歌词'}</div>
+            )
+          )}
+          {showPlaylist && songs.length > 0 && (
+            <div className="mb-2 max-h-64 overflow-y-auto rounded-2xl bg-card/95 backdrop-blur border border-line/60 shadow-2xl p-1.5">
+              {songs.map((song, i) => (
+                <button
+                  key={`pl-${song.id}-${i}`}
+                  type="button"
+                  onClick={() => { void playAt(i); setShowPlaylist(false); }}
+                  className={cn('w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm', i === currentIndex ? 'bg-accent/10 text-accent' : 'text-content hover:bg-hover/60')}
+                >
+                  <span className="flex-1 min-w-0 truncate">{song.name} <span className="text-xs text-muted">· {song.artist}</span></span>
+                  {song.duration ? <span className="text-xs text-faint tabular-nums">{fmtTime(song.duration)}</span> : null}
+                </button>
+              ))}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-faint tabular-nums">{fmtTime(currentTime)}</span>
+          )}
+          <div className="relative flex items-center gap-1 sm:gap-2 rounded-full bg-[#1c1c1e]/95 backdrop-blur border border-white/10 shadow-2xl pl-3 pr-3 sm:pl-5 sm:pr-5 pt-3 pb-2.5 text-white">
+            {/* 进度条：胶囊内顶部细线 */}
+            <div className="absolute top-0 left-6 right-6 flex items-center gap-2 -translate-y-1/2">
+              <span className="text-[10px] text-white/50 tabular-nums bg-[#1c1c1e] px-1 rounded">{fmtTime(currentTime)}</span>
               <input
                 type="range"
-                className="flex-1 accent-accent"
+                className="flex-1 h-1 accent-accent cursor-pointer"
                 aria-label="播放进度"
                 min={0}
                 max={duration > 0 ? duration : 0}
@@ -400,23 +395,60 @@ export default function MusicPage() {
                   if (audioRef.current) audioRef.current.currentTime = v;
                 }}
               />
-              <span className="text-[11px] text-faint tabular-nums">{fmtTime(duration)}</span>
+              <span className="text-[10px] text-white/50 tabular-nums bg-[#1c1c1e] px-1 rounded">{fmtTime(duration)}</span>
             </div>
+            <button type="button" onClick={() => setShuffle((v) => !v)} aria-label="随机播放" title={shuffle ? '随机播放：开' : '随机播放：关'} aria-pressed={shuffle}
+              className={cn('shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors', shuffle ? 'text-accent' : 'text-white/50 hover:text-white')}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+            </button>
+            <button type="button" onClick={() => step(-1)} disabled={songs.length === 0} aria-label="上一首" title="上一首"
+              className="shrink-0 w-10 h-10 rounded-full flex items-center justify-center text-white/80 hover:text-white disabled:opacity-30">
+              <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>
+            </button>
+            <button type="button" onClick={togglePlay} disabled={!currentSong} aria-label={playing ? '暂停' : '播放'} title={playing ? '暂停' : '播放'}
+              className="shrink-0 w-12 h-12 rounded-full flex items-center justify-center text-white hover:scale-105 transition-transform disabled:opacity-30">
+              {loadingSong ? (
+                <svg viewBox="0 0 24 24" className="w-8 h-8 animate-spin" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round"/></svg>
+              ) : playing ? (
+                <svg viewBox="0 0 24 24" className="w-9 h-9" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+              ) : (
+                <svg viewBox="0 0 24 24" className="w-9 h-9 translate-x-[2px]" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              )}
+            </button>
+            <button type="button" onClick={() => step(1)} disabled={songs.length === 0} aria-label="下一首" title="下一首"
+              className="shrink-0 w-10 h-10 rounded-full flex items-center justify-center text-white/80 hover:text-white disabled:opacity-30">
+              <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
+            </button>
+            <button type="button" onClick={() => setRepeatOne((v) => !v)} aria-label="循环模式" title={repeatOne ? '单曲循环' : '列表循环'} aria-pressed={repeatOne}
+              className={cn('relative shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors', repeatOne ? 'text-accent' : 'text-white/50 hover:text-white')}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+              {repeatOne && <span className="absolute -top-0.5 -right-0.5 text-[9px] font-bold bg-accent text-white rounded-full w-3.5 h-3.5 flex items-center justify-center">1</span>}
+            </button>
+            <div className="flex-1 min-w-0 flex items-center gap-2.5 pl-1 sm:pl-3">
+              {currentSong?.pic ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={currentSong.pic} alt="" referrerPolicy="no-referrer" className="w-10 h-10 rounded-lg object-cover shrink-0 bg-white/10" />
+              ) : (
+                <span className="w-10 h-10 rounded-lg bg-white/10 shrink-0 flex items-center justify-center text-white/60">
+                  <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                </span>
+              )}
+              <span className="min-w-0">
+                <span className="block text-sm font-medium truncate">{currentSong ? currentSong.name : '未在播放'}</span>
+                {currentSong && <span className="block text-xs text-white/50 truncate">{currentSong.artist}</span>}
+              </span>
+            </div>
+            <input type="range" className="w-16 accent-accent hidden lg:block shrink-0" aria-label="音量" min={0} max={1} step={0.01} value={volume}
+              onChange={(e) => { const v = Number(e.target.value); setVolume(v); if (audioRef.current) audioRef.current.volume = v; }} />
+            <button type="button" onClick={() => setShowLrc((v) => !v)} aria-label="歌词" title={showLrc ? '隐藏歌词' : '显示歌词'} aria-pressed={showLrc}
+              className={cn('shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors', showLrc ? 'text-accent' : 'text-white/50 hover:text-white')}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+            </button>
+            <button type="button" onClick={() => setShowPlaylist((v) => !v)} aria-label="播放列表" title="播放列表" aria-pressed={showPlaylist}
+              className={cn('shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors', showPlaylist ? 'text-accent' : 'text-white/50 hover:text-white')}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+            </button>
           </div>
-          <input
-            type="range"
-            className="w-20 accent-accent hidden sm:block shrink-0"
-            aria-label="音量"
-            min={0}
-            max={1}
-            step={0.01}
-            value={volume}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setVolume(v);
-              if (audioRef.current) audioRef.current.volume = v;
-            }}
-          />
         </div>
       </div>
 
@@ -429,7 +461,7 @@ export default function MusicPage() {
         onLoadedMetadata={(e) => {
           if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
         }}
-        onEnded={() => step(1)}
+        onEnded={handleEnded}
         onError={() => {
           const audio = audioRef.current;
           // play() 已 await 时错误由候选链处理；这里处理播放中途断流后的下一候选
