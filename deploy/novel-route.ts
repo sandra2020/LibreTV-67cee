@@ -401,6 +401,40 @@ async function handleToc(sp: URLSearchParams) {
   return NextResponse.json({ list });
 }
 
+/** HTML 实体解码：命名实体 + 十进制/十六进制数字实体；未知实体原样保留 */
+const NAMED_ENTITIES: Record<string, string> = {
+  emsp: '\u3000', ensp: '\u2002', thinsp: '\u2009', nbsp: ' ',
+  lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", copy: '©',
+  mdash: '—', ndash: '–', hellip: '…', ldquo: '“', rdquo: '”',
+  lsquo: '‘', rsquo: '’', middot: '·', laquo: '«', raquo: '»',
+};
+function decodeEntities(text: string): string {
+  // 双重转义（如 &amp;emsp;）最多解两轮
+  for (let round = 0; round < 2; round++) {
+    if (!/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/.test(text)) break;
+    text = text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, body: string) => {
+      if (body.startsWith('#x') || body.startsWith('#X')) {
+        const cp = parseInt(body.slice(2), 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      if (body.startsWith('#')) {
+        const cp = parseInt(body.slice(1), 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      return NAMED_ENTITIES[body.toLowerCase()] ?? m;
+    });
+  }
+  return text;
+}
+
+/** 段落规整：解码实体、去段首空白、统一两个全角空格缩进 */
+function normalizeParagraph(text: string): string {
+  const cleaned = decodeEntities(text)
+    .replace(/[\u00a0\u2000-\u200a\u3000]/g, ' ')
+    .trim();
+  return cleaned ? `\u3000\u3000${cleaned}` : '';
+}
+
 /** 正文 HTML 转段落：<br>/<p> 分段，去标签与多余空白 */
 function htmlToParagraphs(html: string): string[] {
   const root = parseHtml(html);
@@ -416,7 +450,7 @@ function htmlToParagraphs(html: string): string[] {
       } else if (child.tag === 'p' || child.tag === 'div') {
         const inner: string[] = [];
         walk(child, inner);
-        const text = inner.join('').trim();
+        const text = normalizeParagraph(inner.join(''));
         if (text) paragraphs.push(text);
         buf.push('\n');
       } else {
@@ -427,7 +461,7 @@ function htmlToParagraphs(html: string): string[] {
   const buf: string[] = [];
   walk(root, buf);
   for (const part of buf.join('').split('\n')) {
-    const text = part.replace(/ /g, ' ').trim();
+    const text = normalizeParagraph(part);
     if (text) paragraphs.push(text);
   }
   // p/div 段落与散文本段落可能交错重复时按首次出现去重保序
@@ -452,7 +486,7 @@ async function handleContent(sp: URLSearchParams) {
     paragraphs.push(
       ...(raw.includes('<')
         ? htmlToParagraphs(raw)
-        : raw.split(/\n+/).map((t) => t.trim()).filter(Boolean))
+        : decodeEntities(raw).split(/\n+/).map((t) => normalizeParagraph(t)).filter(Boolean))
     );
     nextUrl = rules.nextContentUrl
       ? absolutize(evalRule(page.root, rules.nextContentUrl), page.finalUrl)
