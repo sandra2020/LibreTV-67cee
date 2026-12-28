@@ -185,6 +185,124 @@ const SHIM = String.raw`
   };
   window.lx = lx;
   globalThis.lx = lx;
+
+  // ---- MusicFree 插件兼容 ----
+  // 部分音源（如 jsnz 的「裤佬SVIP」）是 MusicFree 格式而非洛雪格式：
+  // require('axios'/'he') + module.exports = { platform, getMediaSource, getLyric, ... }，
+  // 不会 send inited，旧沙箱只能等到初始化超时。这里提供 require/module/exports，
+  // 脚本跑完后由 BRIDGE 把 module.exports 桥接成 LX 的 inited/request 处理器。
+  function heDecode(str) {
+    return String(str == null ? '' : str)
+      .replace(/&#x([0-9a-fA-F]+);/g, function (_, h) { return String.fromCodePoint(parseInt(h, 16)); })
+      .replace(/&#(\d+);/g, function (_, d) { return String.fromCodePoint(parseInt(d, 10)); })
+      .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+  }
+  function axiosRequest(config) {
+    config = config || {};
+    var url = String(config.url || '');
+    if (config.params) {
+      var qs = Object.keys(config.params)
+        .filter(function (k) { return config.params[k] != null; })
+        .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(config.params[k]); })
+        .join('&');
+      if (qs) url += (url.indexOf('?') >= 0 ? '&' : '?') + qs;
+    }
+    return new Promise(function (resolve, reject) {
+      lx.request(url, {
+        method: (config.method || 'GET').toUpperCase(),
+        headers: config.headers || {},
+        body: config.data == null ? null : config.data,
+        timeout: config.timeout || 15000,
+      }, function (err, resp) {
+        if (err) { reject(err); return; }
+        resolve({ data: resp.body, status: resp.statusCode, headers: resp.headers || {}, config: config });
+      });
+    });
+  }
+  axiosRequest.get = function (url, config) { return axiosRequest(Object.assign({}, config, { url: url, method: 'GET' })); };
+  axiosRequest.post = function (url, data, config) { return axiosRequest(Object.assign({}, config, { url: url, method: 'POST', data: data })); };
+  axiosRequest.default = axiosRequest;
+  var mfModules = {
+    axios: axiosRequest,
+    he: { decode: heDecode, encode: function (s) { return String(s); } },
+    qs: {
+      stringify: function (o) { return Object.keys(o || {}).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(o[k]); }).join('&'); },
+      parse: function (str) { var o = {}; String(str || '').split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) o[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); }); return o; },
+    },
+  };
+  window.module = { exports: {} };
+  window.exports = window.module.exports;
+  window.require = function (name) {
+    if (mfModules[name]) return mfModules[name];
+    throw new Error('本站沙箱暂不支持 require("' + name + '")（MusicFree 插件依赖）');
+  };
+  // 供 BRIDGE 注册 LX handler / 发 inited
+  window.__lxRegister = function (fn, sources) { handler = fn; post({ kind: 'inited', data: { sources: sources } }); };
+  window.__lxHasHandler = function () { return !!handler; };
+})();
+`;
+
+
+/** 用户脚本后执行的桥接：MusicFree 插件（module.exports.getMediaSource）→ LX 协议。
+ * 已按 LX 协议注册 handler 的脚本直接跳过。平台按插件 platform 名推断
+ * （酷我/裤佬→kw、网易→wy、QQ→tx、酷狗→kg、咪咕→mg，默认 kw）。 */
+const BRIDGE = String.raw`
+(function () {
+  if (window.__lxHasHandler && window.__lxHasHandler()) return;
+  var plugin = window.module && window.module.exports;
+  if (!plugin || typeof plugin.getMediaSource !== 'function') return;
+  var name = String(plugin.platform || '');
+  var platform = /网易|wy/i.test(name) ? 'wy'
+    : /qq|tx/i.test(name) ? 'tx'
+    : /酷狗|kg/i.test(name) ? 'kg'
+    : /咪咕|mg/i.test(name) ? 'mg'
+    : 'kw';
+  function item(info) {
+    var m = (info && info.musicInfo) || {};
+    return {
+      id: m.songmid || m.id,
+      title: m.name, artist: m.singer, album: m.albumName,
+      albumId: m.albumId, artwork: m.img, hash: m.hash,
+    };
+  }
+  function fixLrc(lrc) {
+    // 酷我 lrclist 的 time 是秒数浮点，插件拼成 [12.34]歌词，LX/本站要 [mm:ss.xx]
+    return String(lrc || '').replace(/\[(\d+(?:\.\d+)?)\]/g, function (_, t) {
+      var sec = parseFloat(t);
+      var mm = String(Math.floor(sec / 60)).padStart(2, '0');
+      var ss = (sec % 60).toFixed(2).padStart(5, '0');
+      return '[' + mm + ':' + ss + ']';
+    });
+  }
+  var actions = ['musicUrl'];
+  if (typeof plugin.getLyric === 'function') actions.push('lyric');
+  if (typeof plugin.getMusicInfo === 'function') actions.push('pic');
+  var sources = {};
+  sources[platform] = { name: name || 'MusicFree 音源', type: 'music', actions: actions, qualitys: ['128k', '320k'] };
+  window.__lxRegister(function (req) {
+    var info = req.info || {};
+    if (req.action === 'musicUrl') {
+      var quality = info.type === '320k' ? 'standard' : 'low';
+      return Promise.resolve(plugin.getMediaSource(item(info), quality)).then(function (r) {
+        var url = typeof r === 'string' ? r : (r && r.url) || '';
+        if (!url) throw new Error('MusicFree 音源未返回播放地址');
+        return url;
+      });
+    }
+    if (req.action === 'lyric') {
+      return Promise.resolve(plugin.getLyric(item(info))).then(function (r) {
+        var lrc = typeof r === 'string' ? r : (r && (r.rawLrc || r.lyric)) || '';
+        return { lyric: fixLrc(lrc), tlyric: '' };
+      });
+    }
+    if (req.action === 'pic') {
+      return Promise.resolve(plugin.getMusicInfo(item(info))).then(function (r) {
+        return (r && r.artwork) || '';
+      });
+    }
+    throw new Error('MusicFree 音源不支持 ' + req.action);
+  }, sources);
 })();
 `;
 
@@ -244,7 +362,7 @@ async function createRunner(source: MusicSourceConfig): Promise<Runner> {
   iframe.srcdoc =
     '<!doctype html><html><head><meta charset="utf-8">' +
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; connect-src \'none\'; img-src data:; media-src \'none\'">' +
-    '</head><body><script>' + shim + '<\/script><script>' + safeScript + '<\/script></body></html>';
+    '</head><body><script>' + shim + '<\/script><script>' + safeScript + '<\/script><script>' + BRIDGE + '<\/script></body></html>';
 
   const runner: Runner = {
     iframe,
