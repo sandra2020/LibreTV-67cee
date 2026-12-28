@@ -14,6 +14,8 @@ cp deploy/layout.tsx /tmp/libretv-build/src/app/layout.tsx
 cp deploy/manifest.ts /tmp/libretv-build/src/app/manifest.ts
 cp deploy/globals.css /tmp/libretv-build/src/app/globals.css
 cp deploy/header.tsx /tmp/libretv-build/src/components/header.tsx
+cp deploy/source-manager.tsx /tmp/libretv-build/src/components/source-manager.tsx
+cp deploy/live-source-manager.tsx /tmp/libretv-build/src/components/live-source-manager.tsx
 cp deploy/site-footer.tsx /tmp/libretv-build/src/components/site-footer.tsx
 cp deploy/about-page.tsx /tmp/libretv-build/src/app/about/page.tsx
 cp deploy/favicon.svg /tmp/libretv-build/public/favicon.svg

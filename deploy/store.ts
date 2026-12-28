@@ -312,9 +312,30 @@ interface AppState extends AppSettings {
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
-/** 全部可用直播源（预置 + 用户订阅）合并视图 */
+/**
+ * 源 URL 归一化（仅用于重复判定，不改写存储的原始 URL）：
+ * 去查询串（如 ?ac=list）、去尾斜杠、协议/主机名小写。
+ * 同一采集站被订阅预置与用户自加各存一份时，靠它识别为同一个源。
+ */
+export function normalizeSourceUrl(url: string): string {
+  const trimmed = url.trim();
+  try {
+    const u = new URL(trimmed);
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return trimmed.split(/[?#]/)[0].replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/** 全部可用直播源（预置 + 用户订阅）合并视图；与预置同 URL 的用户源去重隐藏（数据保留） */
 export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSubscriptions'>): LiveSourceConfig[] {
-  return [...state.liveEnvSources, ...state.liveSubscriptions.map((s) => ({ key: `sub_${s.url}`, name: s.name || s.url, url: s.url, epg: s.epg }))];
+  const presetUrls = new Set(state.liveEnvSources.map((s) => normalizeSourceUrl(s.url)));
+  return [
+    ...state.liveEnvSources,
+    ...state.liveSubscriptions
+      .filter((s) => !presetUrls.has(normalizeSourceUrl(s.url)))
+      .map((s) => ({ key: `sub_${s.url}`, name: s.name || s.url, url: s.url, epg: s.epg })),
+  ];
 }
 
 function nextCustomKey(apiList: SourceConfig[]): string {
@@ -429,8 +450,15 @@ export const useAppStore = create<AppState>()(
           const src = list.find((s) => s.key === k);
           return !src?.isAdult || !get().yellowFilter;
         });
+        // 去重：已选中的自加源若与预置源同 URL，选中状态映射到预置源，
+        // 展示层只留预置那条；自加源数据保留在 localStorage，订阅去掉该源后自动回来
+        const envKeyByUrl = new Map(list.map((s) => [normalizeSourceUrl(s.url), s.key]));
+        const remap = (key: string) => {
+          const custom = get().customAPIs.find((a) => a.key === key);
+          return (custom && envKeyByUrl.get(normalizeSourceUrl(custom.url))) || key;
+        };
         // 单选：已有启用源只保留第一个；一个都没有时默认启用第一个预置源
-        const cur = get().selectedKeys;
+        const cur = get().selectedKeys.map(remap);
         set({
           envSources: list,
           envKeysSeen: [...get().envKeysSeen, ...freshKeys],
@@ -607,10 +635,15 @@ export const useAppStore = create<AppState>()(
         // 预置直播源首次出现时自动启用；用户此后停用不会被反复勾回
         const seen = new Set(get().liveEnvKeysSeen);
         const freshUrls = list.filter((s) => !seen.has(s.key)).map((s) => s.url);
+        // 去重：已启用的自加直播源若与预置同 URL（归一化比对），启用状态映射到预置 URL
+        const envUrlByNorm = new Map(list.map((s) => [normalizeSourceUrl(s.url), s.url]));
+        const remapped = get().liveSelectedUrls.map(
+          (u) => envUrlByNorm.get(normalizeSourceUrl(u)) ?? u
+        );
         set({
           liveEnvSources: list,
           liveEnvKeysSeen: [...get().liveEnvKeysSeen, ...list.map((s) => s.key)],
-          liveSelectedUrls: [...get().liveSelectedUrls, ...freshUrls],
+          liveSelectedUrls: [...new Set([...remapped, ...freshUrls])],
         });
       },
 
