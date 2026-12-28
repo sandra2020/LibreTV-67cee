@@ -269,6 +269,8 @@ export interface MusicSong {
   duration?: number;
   /** lx 专用：平台歌曲标识（wy/kw/tx 用 songmid，kg 用 hash） */
   songmid?: string;
+  /** lx 专用：歌曲实际所属平台（wy 搜索被风控时服务端切 kw 搜索并标记，取链按此平台） */
+  platform?: string;
   hash?: string;
   albumId?: string;
   /** gdstudio 专用：播放/歌词/封面各自的 id（缺失时回退 id） */

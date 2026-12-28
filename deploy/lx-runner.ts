@@ -39,8 +39,9 @@ interface Runner {
 
 const runners = new Map<string, Promise<Runner>>();
 
-function platformOf(source: MusicSourceConfig): string {
-  const p = (source.server || 'wy').toLowerCase();
+function platformOf(source: MusicSourceConfig, song?: MusicSong): string {
+  // 歌曲自带平台优先（wy 搜索被风控切 kw 搜索时服务端标记 platform=kw）
+  const p = (song?.platform || source.server || 'wy').toLowerCase();
   return ['wy', 'kw', 'kg', 'tx', 'mg'].includes(p) ? p : 'wy';
 }
 
@@ -331,7 +332,7 @@ async function callLx(
   quality: string
 ): Promise<unknown> {
   const runner = await getRunner(source);
-  const platform = platformOf(source);
+  const platform = platformOf(source, song);
   const decl = runner.sources[platform];
   if (!decl) {
     throw new Error(
@@ -373,7 +374,7 @@ async function callLx(
 /** LX 取播放地址：优先 320k，失败且脚本声明 128k 时降级重试 */
 export async function lxMusicUrl(song: MusicSong, source: MusicSourceConfig): Promise<string> {
   const runner = await getRunner(source);
-  const decl = runner.sources[platformOf(source)];
+  const decl = runner.sources[platformOf(source, song)];
   const qualitys = decl?.qualitys || [];
   const tries = qualitys.length
     ? ['320k', '128k'].filter((q) => qualitys.includes(q))

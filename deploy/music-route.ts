@@ -90,14 +90,23 @@ function artistText(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
-/** meting 搜索：代查网易云 cloudsearch（带 Referer，实测可用） */
+/** meting/lx-wy 搜索：代查网易云 cloudsearch。
+ * Workers 出口 IP 常被网易云风控（code -460/-462，无 result.songs），
+ * 带 PC 客户端 Cookie 与 X-Real-IP 提高通过率；仍失败时由调用方切酷我兜底。 */
 async function searchNetease(q: string): Promise<MusicSong[]> {
-  const url = `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1&limit=20`;
-  const res = await fetchUpstream(url, { referer: 'https://music.163.com' });
+  const url = `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1&limit=20&offset=0`;
+  const res = await fetchUpstream(url, {
+    referer: 'https://music.163.com',
+    cookie: 'os=pc; appver=2.9.7; osver=Microsoft-Windows-10-Professional-build-19045-64bit; channel=netease',
+    'x-real-ip': '116.25.146.177',
+  });
   if (!res.ok) throw new Error(`网易云搜索 HTTP ${res.status}`);
-  const data = asRecord(await res.json());
+  const data = asRecord(await res.json().catch(() => null));
   const songs = asRecord(data.result).songs;
-  if (!Array.isArray(songs)) throw new Error('网易云搜索返回格式异常');
+  if (!Array.isArray(songs)) {
+    const code = typeof data.code === 'number' ? data.code : '未知';
+    throw new Error(`网易云搜索被风控（code ${code}）`);
+  }
   return songs.map((raw) => {
     const s = asRecord(raw);
     const al = asRecord(s.al);
@@ -162,6 +171,7 @@ async function searchKuwo(q: string): Promise<MusicSong[]> {
     return {
       id: rid,
       songmid: rid,
+      platform: 'kw',
       name: String(s.SONGNAME ?? ''),
       artist: String(s.ARTIST ?? ''),
       album: typeof s.ALBUM === 'string' && s.ALBUM ? s.ALBUM : undefined,
@@ -246,7 +256,15 @@ async function handleGet(req: Request) {
       if (source.type === 'lx') {
         // LX 脚本不含搜索：宿主按平台代查（wy/kw 已实测；其余平台搜索接口不稳定）
         if (server === 'kw') list = await searchKuwo(q);
-        else if (server === 'wy' || server === 'netease') list = await searchNetease(q);
+        else if (server === 'wy' || server === 'netease') {
+          // 网易云对 Workers 出口风控时切酷我搜索，歌曲标记 platform=kw，
+          // 客户端取链自动按 kw 平台调用同一 LX 脚本（聚合源均支持 kw）
+          try {
+            list = await searchNetease(q);
+          } catch {
+            list = await searchKuwo(q);
+          }
+        }
         else return jsonError(`洛雪音源平台 ${server} 暂不支持搜索，请在设置里把平台改成 wy 或 kw`, 400);
       } else if (source.type === 'gdstudio') {
         const blocked = await guardUpstream(source.url);
