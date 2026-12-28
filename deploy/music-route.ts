@@ -231,8 +231,8 @@ async function handleGet(req: Request) {
 
   const sp = new URL(req.url).searchParams;
   const action = sp.get('action') || '';
-  if (!['search', 'url', 'lrc', 'pic', 'lxscript'].includes(action)) {
-    return jsonError('无效的 action（search/url/lrc/pic/lxscript）', 400);
+  if (!['search', 'url', 'lrc', 'pic', 'lxscript', 'stream'].includes(action)) {
+    return jsonError('无效的 action（search/url/lrc/pic/lxscript/stream）', 400);
   }
   if (action === 'lxscript') {
     const scriptUrl = (sp.get('sourceUrl') || '').trim();
@@ -244,6 +244,40 @@ async function handleGet(req: Request) {
       return jsonError(err instanceof Error ? err.message : '音源脚本拉取失败', 502);
     }
   }
+
+  if (action === 'stream') {
+    // 音频代理：LX 脚本多返回 http 直链，https 站点在 iOS Safari 被混合内容拦截
+    // （NotSupportedError / The operation is not supported），且部分 CDN 防盗链。
+    // 经本站转发并透传 Range，audio 元素同源 https 播放。
+    const target = (sp.get('url') || '').trim();
+    if (!/^https?:\/\//.test(target)) return jsonError('无效的音频地址', 400);
+    const blocked = await guardUpstream(target);
+    if (blocked) return blocked;
+    try {
+      const headers: Record<string, string> = {
+        'user-agent': UA,
+        accept: 'audio/*,*/*;q=0.8',
+      };
+      const range = req.headers.get('range');
+      if (range) headers.range = range;
+      const res = await fetch(target, { headers, redirect: 'follow' });
+      if (!res.ok && res.status !== 206) {
+        return jsonError(`音频上游 HTTP ${res.status}`, 502);
+      }
+      const out = new Headers();
+      for (const name of ['content-type','content-length','content-range','accept-ranges','etag','last-modified']) {
+        const v = res.headers.get(name);
+        if (v) out.set(name, v);
+      }
+      if (!out.get('content-type')) out.set('content-type', 'audio/mpeg');
+      if (!out.get('accept-ranges')) out.set('accept-ranges', 'bytes');
+      out.set('cache-control', 'no-store');
+      return new NextResponse(res.body, { status: res.status, headers: out });
+    } catch (err) {
+      return jsonError(err instanceof Error ? err.message : '音频代理失败', 502);
+    }
+  }
+
   const source = await resolveSource(sp);
   if (!source) return jsonError('无效的音乐源', 400);
   const server = source.server || 'netease';

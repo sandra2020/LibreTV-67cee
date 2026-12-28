@@ -72,6 +72,8 @@ export default function MusicPage() {
   const [volume, setVolume] = useState(0.9);
   const [lrcLines, setLrcLines] = useState<LrcLine[]>([]);
   const playTokenRef = useRef(0);
+  const rawUrlRef = useRef('');
+  const proxiedRef = useRef(false);
   const lrcBoxRef = useRef<HTMLDivElement | null>(null);
 
   const currentSong = currentIndex >= 0 ? songs[currentIndex] : undefined;
@@ -120,9 +122,23 @@ export default function MusicPage() {
         if (token !== playTokenRef.current) return;
         const audio = audioRef.current;
         if (!audio) return;
-        audio.src = url;
+        rawUrlRef.current = url;
+        // http 直链在 https 站点被 iOS 混合内容拦截，直接走本站音频代理；
+        // https 直链先直连，失败时 onError 再切代理重试一次
+        proxiedRef.current = url.startsWith('http://');
+        audio.src = proxiedRef.current
+          ? `/api/music?action=stream&url=${encodeURIComponent(url)}`
+          : url;
         audio.volume = volume;
-        await audio.play();
+        try {
+          await audio.play();
+        } catch (playErr) {
+          if (!proxiedRef.current && token === playTokenRef.current) {
+            proxiedRef.current = true;
+            audio.src = `/api/music?action=stream&url=${encodeURIComponent(url)}`;
+            await audio.play();
+          } else throw playErr;
+        }
         // 歌词异步补，不阻塞播放；失败静默（无歌词）
         api
           .musicLrc(song, src)
@@ -409,6 +425,13 @@ export default function MusicPage() {
         }}
         onEnded={() => step(1)}
         onError={() => {
+          const audio = audioRef.current;
+          if (audio && rawUrlRef.current && !proxiedRef.current) {
+            proxiedRef.current = true;
+            audio.src = `/api/music?action=stream&url=${encodeURIComponent(rawUrlRef.current)}`;
+            void audio.play().catch(() => {});
+            return;
+          }
           if (currentSong) toast('音频加载失败，可能该曲无版权或源不可用，试试下一首', 'error');
           setPlaying(false);
           setLoadingSong(false);
