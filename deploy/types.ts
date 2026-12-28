@@ -316,6 +316,17 @@ export interface NovelSearchResponse {
   list: NovelBook[];
 }
 
+/** 小说发现页：书源分类标签 + 当前分类一页书籍 */
+export interface NovelExploreResponse {
+  categories: { title: string }[];
+  list: NovelBook[];
+  /** 当前分类下标（-1 = 无发现分类，热门搜索兜底） */
+  cat: number;
+  page: number;
+  /** 上游是否可能还有下一页 */
+  hasMore: boolean;
+}
+
 export interface NovelInfoResponse {
   book: NovelBook;
   tocUrl: string;

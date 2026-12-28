@@ -25,6 +25,8 @@ export const runtime = 'nodejs';
  *
  * GET /api/novel?action=sources[&collections=<url1,url2>]
  *   展开合集（预置 + 客户端自加）为书源清单 [{collection,name,group,adult}]
+ * GET /api/novel?action=explore&collection=&source=&cat=<分类下标>&page=<页码>
+ *   发现页：分类标签 + 当前分类书籍；无 exploreUrl 时热门关键词搜索兜底
  * GET /api/novel?action=search&q=&collection=&source=<书源名>
  * GET /api/novel?action=info&collection=&source=&bookUrl=
  * GET /api/novel?action=toc&collection=&source=&tocUrl=
@@ -49,8 +51,10 @@ interface LegadoSource {
   enabled?: boolean;
   adult?: boolean;
   searchUrl?: string;
+  exploreUrl?: string;
   header?: string;
   ruleSearch?: Record<string, string>;
+  ruleExplore?: Record<string, string>;
   ruleBookInfo?: Record<string, string>;
   ruleToc?: Record<string, string>;
   ruleContent?: Record<string, string>;
@@ -163,11 +167,12 @@ async function fetchPage(
 /** searchUrl 模板：{{key}} / {{page}} 替换，尾部 ,{...} 是 Legado 请求选项 */
 function buildSearchRequest(
   src: LegadoSource,
-  key: string
+  key: string,
+  pageNo = 1
 ): { url: string; method: string; body?: string; headers?: Record<string, string> } {
   let su = (src.searchUrl || '')
     .replaceAll('{{key}}', encodeURIComponent(key))
-    .replaceAll('{{page}}', '1');
+    .replaceAll('{{page}}', String(pageNo));
   let method = 'GET';
   let body: string | undefined;
   let headers: Record<string, string> | undefined;
@@ -243,6 +248,96 @@ async function handleSources(sp: URLSearchParams) {
   // 保持合集顺序稳定：按 urls 顺序重排
   list.sort((a, b) => urls.indexOf(a.collection) - urls.indexOf(b.collection));
   return NextResponse.json({ list, failures });
+}
+
+
+interface ExploreCategory { title: string; url: string }
+
+/** exploreUrl 解析子集：JSON 数组 [{title,url}] 或每行「标题::地址」；跳过空地址与脚本/模板条目 */
+function parseExploreCategories(src: LegadoSource): ExploreCategory[] {
+  const raw = (src.exploreUrl || '').trim();
+  if (!raw) return [];
+  const out: ExploreCategory[] = [];
+  const push = (title: unknown, url: unknown) => {
+    if (typeof title !== 'string' || typeof url !== 'string') return;
+    const t = title.trim();
+    const u = url.trim();
+    if (!t || !u) return;
+    if (/@js:|<js>|{{(?!page}})/.test(u)) return;
+    out.push({ title: t, url: u });
+  };
+  if (raw.startsWith('[')) {
+    try {
+      const arr = JSON.parse(raw) as { title?: unknown; url?: unknown }[];
+      if (Array.isArray(arr)) for (const it of arr) push(it?.title, it?.url);
+    } catch { /* 非法 JSON 按无发现处理 */ }
+  } else {
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf('::');
+      if (idx > 0) push(line.slice(0, idx), line.slice(idx + 2));
+    }
+  }
+  return out.slice(0, 30);
+}
+
+const HOT_KEYWORDS = ['小说', '都市', '玄幻', '重生'];
+
+async function handleExplore(sp: URLSearchParams) {
+  const src = await resolveSource(sp.get('collection') || '', sp.get('source') || '');
+  if (!src) return jsonError('无效的书源', 400);
+  const pageNo = Math.min(50, Math.max(1, Number(sp.get('page')) || 1));
+  const categories = parseExploreCategories(src);
+  const catParam = Number(sp.get('cat'));
+  // 无发现分类：热门关键词搜索兜底（关键词随页码轮换，凑出可翻页的推荐流）
+  if (categories.length === 0) {
+    const key = HOT_KEYWORDS[(pageNo - 1) % HOT_KEYWORDS.length];
+    const req = buildSearchRequest(src, key, 1);
+    if (!req.url) return jsonError('书源搜索地址无效', 400);
+    const page = await fetchPage(req.url, src, req);
+    const rules = src.ruleSearch || {};
+    const list = evalListRule(page.root, rules.bookList)
+      .map((item) => bookFromRules(item, rules, page.finalUrl))
+      .filter((b) => b.name && b.bookUrl)
+      .slice(0, 64);
+    return NextResponse.json({
+      categories: [], list, cat: -1, page: pageNo, hasMore: pageNo < HOT_KEYWORDS.length * 2,
+    });
+  }
+  const cat = Number.isInteger(catParam) && catParam >= 0 && catParam < categories.length ? catParam : 0;
+  const target = categories[cat];
+  // 尾部 ,{...} 请求选项与 searchUrl 同格式
+  let url = target.url.replaceAll('{{page}}', String(pageNo));
+  let method = 'GET';
+  let body: string | undefined;
+  let headers: Record<string, string> | undefined;
+  const idx = url.indexOf(',{');
+  if (idx > 0) {
+    try {
+      const opt = JSON.parse(url.slice(idx + 1)) as Record<string, unknown>;
+      url = url.slice(0, idx);
+      if (typeof opt.method === 'string') method = opt.method.toUpperCase();
+      if (typeof opt.body === 'string') {
+        body = opt.body.replaceAll('{{page}}', String(pageNo));
+        headers = { 'content-type': 'application/x-www-form-urlencoded' };
+      }
+      if (opt.headers && typeof opt.headers === 'object') {
+        headers = { ...headers, ...(opt.headers as Record<string, string>) };
+      }
+    } catch { /* 选项解析失败按普通 GET */ }
+  }
+  const absUrl = absolutize(url, src.bookSourceUrl || '');
+  if (!absUrl) return jsonError('发现分类地址无效', 400);
+  const page = await fetchPage(absUrl, src, { method, body, headers });
+  const rules = src.ruleExplore?.bookList ? src.ruleExplore : src.ruleSearch || {};
+  const list = evalListRule(page.root, rules.bookList)
+    .map((item) => bookFromRules(item, rules, page.finalUrl))
+    .filter((b) => b.name && b.bookUrl)
+    .slice(0, 64);
+  return NextResponse.json({
+    categories: categories.map((c) => ({ title: c.title })),
+    list, cat, page: pageNo,
+    hasMore: list.length >= 8 && target.url.includes('{{page}}'),
+  });
 }
 
 async function handleSearch(sp: URLSearchParams) {
@@ -381,6 +476,8 @@ async function handleGet(req: Request) {
     switch (action) {
       case 'sources':
         return await handleSources(sp);
+      case 'explore':
+        return await handleExplore(sp);
       case 'search':
         return await handleSearch(sp);
       case 'info':
@@ -390,7 +487,7 @@ async function handleGet(req: Request) {
       case 'content':
         return await handleContent(sp);
       default:
-        return jsonError('无效的 action（sources/search/info/toc/content）', 400);
+        return jsonError('无效的 action（sources/explore/search/info/toc/content）', 400);
     }
   } catch (err) {
     return jsonError(err instanceof Error ? err.message : '小说请求失败', 502);

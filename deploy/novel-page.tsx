@@ -9,6 +9,7 @@ import { api } from '@/lib/client-api';
 import { allBookCollections, useAppStore } from '@/lib/store';
 import type { BookSourceInfo, NovelBook, NovelChapter } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { SmartImage } from '@/components/smart-image';
 
 /**
  * 小说页：选书源（合集展开，成人源受黄色过滤控制）、搜索书名、
@@ -63,6 +64,17 @@ export default function NovelPage() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
+  // 发现页（影视式海报网格）：分类标签 + 当前分类书籍，16 本/页
+  const [categories, setCategories] = useState<{ title: string }[]>([]);
+  const [cat, setCat] = useState(0);
+  const [exploreBooks, setExploreBooks] = useState<NovelBook[]>([]);
+  const [exploreSource, setExploreSource] = useState<BookSourceInfo | null>(null);
+  const [exploreLoading, setExploreLoading] = useState(false);
+  const [exploreError, setExploreError] = useState('');
+  const [upstreamPage, setUpstreamPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [gridPage, setGridPage] = useState(1);
+  const [searchPage, setSearchPage] = useState(1);
 
   const [paragraphs, setParagraphs] = useState<string[]>([]);
   const [fontSize, setFontSize] = useState(18);
@@ -132,6 +144,7 @@ export default function NovelPage() {
       try {
         const res = await api.novelSearch(q, source);
         setResults(res.list);
+        setSearchPage(1);
         setResultsSource(source);
         setSearched(true);
         setView({ kind: 'search' });
@@ -146,9 +159,50 @@ export default function NovelPage() {
     [source, toast]
   );
 
+  const loadExplore = useCallback(
+    async (src: BookSourceInfo, catIdx: number, pageNo: number, append: boolean) => {
+      setExploreLoading(true);
+      if (!append) setExploreError('');
+      try {
+        const res = await api.novelExplore(src, catIdx, pageNo);
+        setCategories(res.categories);
+        setCat(res.cat < 0 ? 0 : res.cat);
+        setExploreSource(src);
+        setUpstreamPage(res.page);
+        setHasMore(res.hasMore);
+        setExploreBooks((prev) => {
+          if (!append) return res.list;
+          const seen = new Set(prev.map((b) => b.bookUrl));
+          return [...prev, ...res.list.filter((b) => !seen.has(b.bookUrl))];
+        });
+        if (!append) setGridPage(1);
+      } catch (err) {
+        if (!append) {
+          setExploreError(err instanceof Error ? err.message : '发现页加载失败，换个书源试试');
+          setExploreBooks([]);
+          setCategories([]);
+        }
+        setHasMore(false);
+      } finally {
+        setExploreLoading(false);
+      }
+    },
+    []
+  );
+
+  // 书源就绪/切换时加载发现页（未搜索时默认展示）
+  const sourceKey = source ? `${source.collection} ${source.name}` : '';
+  useEffect(() => {
+    if (!source) return;
+    setSearched(false);
+    setResults([]);
+    void loadExplore(source, 0, 1, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey]);
+
   const openBook = useCallback(
     async (book: NovelBook) => {
-      const src = resultsSource ?? source;
+      const src = (searched ? resultsSource : exploreSource) ?? resultsSource ?? source;
       if (!src) return;
       setBusy('info');
       setError('');
@@ -165,7 +219,7 @@ export default function NovelPage() {
         setBusy('');
       }
     },
-    [resultsSource, source, toast]
+    [resultsSource, exploreSource, searched, source, toast]
   );
 
   const openToc = useCallback(
@@ -218,10 +272,10 @@ export default function NovelPage() {
   return (
     <div className="min-h-screen flex flex-col">
       <Header />
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
         <h1 className="text-xl font-bold text-content mb-1">小说</h1>
         <p className="text-sm text-muted mb-4">
-          选书源搜索书名，点开看详情、目录与正文。书源合集可在设置 → 源管理 → 书源增删。
+          按书源分类浏览或搜索书名，点开看详情、目录与正文。书源合集可在设置 → 源管理 → 书源增删。
         </p>
 
         <form
@@ -272,54 +326,106 @@ export default function NovelPage() {
           </div>
         )}
 
-        {view.kind === 'search' && (
+        {view.kind === 'search' && !searched && (
           <>
+            {categories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 mb-4" role="tablist" aria-label="小说分类">
+                {categories.map((c, i) => (
+                  <button
+                    key={`${c.title}-${i}`}
+                    role="tab"
+                    aria-selected={cat === i}
+                    className={`cat-chip px-3 py-1.5 rounded-full text-xs ${
+                      cat === i
+                        ? 'bg-accent text-on-accent'
+                        : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                    }`}
+                    onClick={() => {
+                      if (source && i !== cat) void loadExplore(source, i, 1, false);
+                    }}
+                  >
+                    {c.title}
+                  </button>
+                ))}
+                {source && <span className="ml-1 text-xs text-faint">{source.name}</span>}
+              </div>
+            )}
+            {exploreError ? (
+              <div className="text-center text-sm text-faint py-8">
+                {exploreError}
+                <button
+                  className="btn-ghost btn-sm ml-2"
+                  onClick={() => source && void loadExplore(source, cat, 1, false)}
+                >
+                  重试
+                </button>
+              </div>
+            ) : exploreLoading && exploreBooks.length === 0 ? (
+              <BookGridSkeleton />
+            ) : exploreBooks.length === 0 ? (
+              <p className="text-sm text-muted py-8 text-center">该分类暂无书籍，换个分类或书源试试。</p>
+            ) : (
+              <>
+                <BookGrid
+                  books={exploreBooks.slice((gridPage - 1) * 16, gridPage * 16)}
+                  onOpen={(b) => void openBook(b)}
+                />
+                <Pager
+                  page={gridPage}
+                  pageCount={Math.ceil(exploreBooks.length / 16) + (hasMore ? 1 : 0)}
+                  onChange={(p) => {
+                    setGridPage(p);
+                    // 翻到已加载内容之外时拉上游下一页追加
+                    if (p * 16 > exploreBooks.length && hasMore && source && !exploreLoading) {
+                      void loadExplore(source, cat, upstreamPage + 1, true);
+                    }
+                  }}
+                />
+              </>
+            )}
+          </>
+        )}
+
+        {view.kind === 'search' && searched && (
+          <>
+            <div className="flex items-center gap-2 mb-4">
+              <button
+                className="btn-ghost btn-sm"
+                onClick={() => {
+                  setSearched(false);
+                  setResults([]);
+                }}
+              >
+                ← 返回发现
+              </button>
+              <span className="text-sm text-muted">
+                「{query}」共 {results.length} 本
+              </span>
+            </div>
             {error && <p className="text-sm text-red-400 mb-3">{error}</p>}
-            {searched && !error && results.length === 0 && busy !== 'search' && (
+            {!error && results.length === 0 && busy !== 'search' && (
               <p className="text-sm text-muted">没有找到，换个关键词或书源试试。</p>
             )}
-            <ul className="space-y-2">
-              {results.map((book, i) => (
-                <li key={`${book.bookUrl}-${i}`}>
-                  <button
-                    className="w-full text-left bg-card rounded-lg p-3 hover:bg-hover/50 transition-colors flex gap-3"
-                    onClick={() => void openBook(book)}
-                  >
-                    {book.cover ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={book.cover}
-                        alt=""
-                        className="w-12 h-16 object-cover rounded shrink-0"
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="w-12 h-16 rounded bg-chip shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-content truncate">{book.name}</div>
-                      <div className="text-xs text-muted truncate">
-                        {[book.author, book.kind, book.wordCount].filter(Boolean).join(' · ')}
-                      </div>
-                      {book.lastChapter && (
-                        <div className="text-xs text-faint truncate">最新：{book.lastChapter}</div>
-                      )}
-                      {book.intro && (
-                        <div className="text-xs text-faint line-clamp-2 mt-1">{book.intro}</div>
-                      )}
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            {results.length > 0 && (
+              <>
+                <BookGrid
+                  books={results.slice((searchPage - 1) * 16, searchPage * 16)}
+                  onOpen={(b) => void openBook(b)}
+                />
+                <Pager
+                  page={searchPage}
+                  pageCount={Math.ceil(results.length / 16)}
+                  onChange={setSearchPage}
+                />
+              </>
+            )}
           </>
         )}
 
         {view.kind === 'info' && (
           <div className="bg-card rounded-lg p-4">
             <button className="btn-ghost btn-sm mb-3" onClick={() => setView({ kind: 'search' })}>
-              ← 返回搜索
+              ← 返回
             </button>
             <div className="flex gap-4">
               {view.book.cover && (
@@ -362,7 +468,7 @@ export default function NovelPage() {
           <div>
             <div className="flex items-center gap-2 mb-3">
               <button className="btn-ghost btn-sm" onClick={() => setView({ kind: 'search' })}>
-                ← 返回搜索
+                ← 返回
               </button>
               <h2 className="text-base font-bold text-content truncate">
                 {view.book.name} · 共 {view.chapters.length} 章
@@ -442,5 +548,133 @@ export default function NovelPage() {
       </main>
       <SiteFooter />
     </div>
+  );
+}
+
+/** 影视首页同款海报网格：3/4/6/8 列，16 本/页由调用方切片 */
+function BookGrid({ books, onOpen }: { books: NovelBook[]; onOpen: (b: NovelBook) => void }) {
+  return (
+    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+      {books.map((book, i) => (
+        <BookCard key={`${book.bookUrl}-${i}`} book={book} onClick={() => onOpen(book)} />
+      ))}
+    </div>
+  );
+}
+
+/** 书籍海报卡：2:3 封面（代理优先）、右上角最新章节角标、书名+作者 */
+function BookCard({ book, onClick }: { book: NovelBook; onClick: () => void }) {
+  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
+  const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const [imgFailed, setImgFailed] = useState(false);
+  const badge = book.lastChapter
+    ? book.lastChapter.replace(/^最新[章节]?[:：]?\s*/, '').slice(0, 12)
+    : '';
+  const sub = [book.author, book.kind].filter(Boolean).join(' · ');
+  return (
+    <div
+      className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+    >
+      <div className="relative aspect-[2/3] bg-chip">
+        {book.cover && !imgFailed ? (
+          <SmartImage
+            url={book.cover}
+            mode={imageProxyMode === 'custom' && customImageProxy ? 'custom' : 'proxy'}
+            customProxy={customImageProxy}
+            alt={book.name}
+            className="w-full h-full object-cover"
+            onExhausted={() => setImgFailed(true)}
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center p-2">
+            <span className="text-xs text-faint text-center break-words">{book.name}</span>
+          </div>
+        )}
+        {badge && (
+          <span className="absolute top-1.5 right-1.5 tag bg-black/70 text-accent font-medium max-w-[85%] truncate">
+            {badge}
+          </span>
+        )}
+      </div>
+      <div className="p-2">
+        <div className="text-xs font-medium text-content truncate" title={book.name}>
+          {book.name}
+        </div>
+        {sub && <div className="text-[11px] text-faint truncate mt-0.5">{sub}</div>}
+      </div>
+    </div>
+  );
+}
+
+function BookGridSkeleton() {
+  return (
+    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+      {Array.from({ length: 16 }).map((_, i) => (
+        <div key={i}>
+          <div className="aspect-[2/3] rounded-lg bg-chip animate-pulse" />
+          <div className="h-3 mt-2 rounded bg-chip animate-pulse" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 分页控件：右下角，与影视首页一致 */
+function Pager({
+  page,
+  pageCount,
+  onChange,
+}: {
+  page: number;
+  pageCount: number;
+  onChange: (page: number) => void;
+}) {
+  if (pageCount <= 1) return null;
+  const windowPages = [page - 1, page, page + 1].filter((n) => n > 1 && n < pageCount);
+  const btn = (n: number) => (
+    <button
+      key={n}
+      aria-current={n === page ? 'page' : undefined}
+      className={`page-btn px-3 py-1.5 rounded-full text-xs ${
+        n === page ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
+      }`}
+      onClick={() => onChange(n)}
+    >
+      {n}
+    </button>
+  );
+  return (
+    <nav aria-label="分页" className="flex items-center justify-end gap-1.5 mt-4">
+      <button
+        className="page-btn px-3 py-1.5 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover disabled:opacity-40 disabled:pointer-events-none"
+        disabled={page <= 1}
+        onClick={() => onChange(page - 1)}
+      >
+        上一页
+      </button>
+      {btn(1)}
+      {windowPages[0] > 2 && <span className="text-xs text-faint px-0.5">…</span>}
+      {windowPages.map(btn)}
+      {windowPages[windowPages.length - 1] < pageCount - 1 && (
+        <span className="text-xs text-faint px-0.5">…</span>
+      )}
+      {btn(pageCount)}
+      <button
+        className="page-btn px-3 py-1.5 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover disabled:opacity-40 disabled:pointer-events-none"
+        disabled={page >= pageCount}
+        onClick={() => onChange(page + 1)}
+      >
+        下一页
+      </button>
+    </nav>
   );
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { lxLyric, lxMusicUrl } from './lx-runner';
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig, BookSourceInfo, NovelSearchResponse, NovelInfoResponse, NovelTocResponse, NovelContentResponse } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig, BookSourceInfo, NovelSearchResponse, NovelInfoResponse, NovelTocResponse, NovelContentResponse, NovelExploreResponse } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -393,6 +393,15 @@ export const api = {
       `/api/novel?${sp.toString()}`,
       { signal }
     );
+  },
+
+  /** 小说发现：分类标签 + 当前分类一页（cat=-1 为热门搜索兜底） */
+  novelExplore: (source: BookSourceInfo, cat: number, page: number, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'explore', cat: String(cat), page: String(page),
+      collection: source.collection, source: source.name,
+    });
+    return request<NovelExploreResponse>(`/api/novel?${sp.toString()}`, { signal });
   },
 
   novelSearch: (q: string, source: BookSourceInfo, signal?: AbortSignal) => {
