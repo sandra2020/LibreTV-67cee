@@ -18,12 +18,26 @@ const FALLBACK_MUSIC_SOURCES: MusicSourceConfig[] = [
     type: 'meting',
     server: 'netease',
   },
+  {
+    // MAfly SVIP 洛雪音源（脚本声明 tx/wy/kw/kg/mg/qs/sd；
+    // 2026-12-28 隔离实测 wy 取链失败、kw 返回 AAC 可播，故平台用 kw）
+    key: 'envmusic_1',
+    name: 'MAfly SVIP',
+    url: 'https://raw.githubusercontent.com/mhmdxahmd/mafly/refs/heads/main/MAfly1/maflya-svip-music-source-addqs.js',
+    type: 'lx',
+    server: 'kw',
+  },
 ];
 
 export async function getEnvMusicSources(): Promise<MusicSourceConfig[]> {
   try {
     const fromSubscription = await getSubscriptionMusicSources();
-    if (fromSubscription && fromSubscription.length > 0) return fromSubscription;
+    if (fromSubscription && fromSubscription.length > 0) {
+      // 内置默认源始终预置：订阅未包含的按 URL 补入，避免订阅覆盖掉默认源
+      const urls = new Set(fromSubscription.map((s) => s.url));
+      const missing = FALLBACK_MUSIC_SOURCES.filter((s) => !urls.has(s.url));
+      return [...fromSubscription, ...missing];
+    }
   } catch (err) {
     console.warn(
       '[sandrass] 订阅读取音乐源失败，回退内置默认：',
