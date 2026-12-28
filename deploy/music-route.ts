@@ -191,7 +191,7 @@ const lxScriptCache = new Map<string, { at: number; script: string; hosts: Set<s
 function extractDeclaredHosts(script: string, scriptUrl: string): Set<string> {
   const hosts = new Set<string>();
   try { hosts.add(new URL(scriptUrl).hostname.toLowerCase()); } catch { /* ignore */ }
-  const re = /(?:[a-zA-Z0-9-]+\.)+(?:com|cn|net|org|top|xyz|cc|io|me|app|dev|site|online|vip|club|live|store|pro|fun|icu|buzz|work|today|world|life|tech|info|biz|gov|edu|int|mil|name|mobi|asia|tel|travel|museum|aero|jobs|cat|post|geo|kid|kids|sucks|xxx|porn|adult|sex|wang|ren|kim|red|blue|pink|black|green|gold|group|team|company|systems|network|digital|media|email|cloud|host|page|link|click|download|stream|audio|music|video|photo|pics|gallery|design|art|studio|agency|center|zone|city|land|house|home|farm|garden|kitchen|coffee|beer|wine|bar|pub|cafe|restaurant|pizza|food|recipes|fitness|health|care|clinic|dental|doctor|hospital|pharmacy|beauty|salon|spa|yoga|dance|theatre|theater|movie|film|show|events|tickets|tours|travel|flights|hotels|cruises|vacations|holiday|gifts|flowers|jewelry|fashion|style|clothing|shoes|watches|bags|toys|games|play|casino|poker|bet|lotto|bingo|slots|bingo|guru|expert|ninja|rocks|cool|fun|lol|wtf|fyi|mom|dad|baby|kids|family|love|dating|singles|social|chat|forum|blog|news|press|media|tv|radio|fm|am|onl|fr|de|jp|kr|uk|us|tw|hk|sg|my|th|vn|id|ph|in|au|ca|br|mx|es|it|nl|se|no|dk|fi|pl|ru|tr|ae|sa|il|eg|za|ng|ke|gh|ma|dz|tn|ly|sd|et|tz|ug|ao|mz|zm|zw|bw|na|sz|ls|mw|mg|mu|sc|km|cv|st|gq|ga|cg|cd|cf|td|ne|ml|bf|sn|ci|gn|sl|lr|tg|bj|gw|gm|mr|eh|so|dj|er|ss|rw|bi|km)(?::\d+)?/gi;
+  const re = /(?:[a-zA-Z0-9-]+\.)+(?:com|cn|net|org|top|xyz|cc|io|me|app|dev|site|online|vip|club|live|store|pro|fun|icu|buzz|work|cab|today|world|life|tech|info|biz|gov|edu|int|mil|name|mobi|asia|tel|travel|museum|aero|jobs|cat|post|geo|kid|kids|sucks|xxx|porn|adult|sex|wang|ren|kim|red|blue|pink|black|green|gold|group|team|company|systems|network|digital|media|email|cloud|host|page|link|click|download|stream|audio|music|video|photo|pics|gallery|design|art|studio|agency|center|zone|city|land|house|home|farm|garden|kitchen|coffee|beer|wine|bar|pub|cafe|restaurant|pizza|food|recipes|fitness|health|care|clinic|dental|doctor|hospital|pharmacy|beauty|salon|spa|yoga|dance|theatre|theater|movie|film|show|events|tickets|tours|travel|flights|hotels|cruises|vacations|holiday|gifts|flowers|jewelry|fashion|style|clothing|shoes|watches|bags|toys|games|play|casino|poker|bet|lotto|bingo|slots|bingo|guru|expert|ninja|rocks|cool|fun|lol|wtf|fyi|mom|dad|baby|kids|family|love|dating|singles|social|chat|forum|blog|news|press|media|tv|radio|fm|am|onl|fr|de|jp|kr|uk|us|tw|hk|sg|my|th|vn|id|ph|in|au|ca|br|mx|es|it|nl|se|no|dk|fi|pl|ru|tr|ae|sa|il|eg|za|ng|ke|gh|ma|dz|tn|ly|sd|et|tz|ug|ao|mz|zm|zw|bw|na|sz|ls|mw|mg|mu|sc|km|cv|st|gq|ga|cg|cd|cf|td|ne|ml|bf|sn|ci|gn|sl|lr|tg|bj|gw|gm|mr|eh|so|dj|er|ss|rw|bi|km)(?::\d+)?/gi;
   for (const m of script.matchAll(re)) {
     const host = m[0].toLowerCase().split(':')[0];
     if (host.length >= 4 && host.includes('.')) hosts.add(host);
@@ -231,8 +231,8 @@ async function handleGet(req: Request) {
 
   const sp = new URL(req.url).searchParams;
   const action = sp.get('action') || '';
-  if (!['search', 'url', 'lrc', 'pic', 'lxscript', 'stream'].includes(action)) {
-    return jsonError('无效的 action（search/url/lrc/pic/lxscript/stream）', 400);
+  if (!['search', 'url', 'lrc', 'pic', 'lxscript', 'stream', 'kwurl'].includes(action)) {
+    return jsonError('无效的 action（search/url/lrc/pic/lxscript/stream/kwurl）', 400);
   }
   if (action === 'lxscript') {
     const scriptUrl = (sp.get('sourceUrl') || '').trim();
