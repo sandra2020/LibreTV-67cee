@@ -257,10 +257,29 @@ async function handleGet(req: Request) {
       const headers: Record<string, string> = {
         'user-agent': UA,
         accept: 'audio/*,*/*;q=0.8',
+        // 酷我/网易云 CDN 防盗链时带对应 referer
+        referer: target.includes('kuwo.cn')
+          ? 'https://www.kuwo.cn/'
+          : target.includes('music.126.net')
+            ? 'https://music.163.com/'
+            : new URL(target).origin + '/',
       };
       const range = req.headers.get('range');
       if (range) headers.range = range;
-      const res = await fetch(target, { headers, redirect: 'follow' });
+      // Workers fetch http 上游不可靠：先试 https 升级（酷我 CDN 实测同路径 https 206），失败回退 http
+      let res: Response | null = null;
+      const attempts = target.startsWith('http://')
+        ? [target.replace(/^http:\/\//, 'https://'), target]
+        : [target];
+      for (const attempt of attempts) {
+        try {
+          res = await fetch(attempt, { headers, redirect: 'follow' });
+          if (res.ok || res.status === 206) break;
+        } catch {
+          res = null;
+        }
+      }
+      if (!res) return jsonError('音频上游连接失败', 502);
       if (!res.ok && res.status !== 206) {
         return jsonError(`音频上游 HTTP ${res.status}`, 502);
       }
@@ -269,6 +288,8 @@ async function handleGet(req: Request) {
         const v = res.headers.get(name);
         if (v) out.set(name, v);
       }
+      // fetch 已透明解压时 content-length 与实际字节不符会让浏览器截断报错
+      if (res.headers.get('content-encoding')) out.delete('content-length');
       if (!out.get('content-type')) out.set('content-type', 'audio/mpeg');
       if (!out.get('accept-ranges')) out.set('accept-ranges', 'bytes');
       out.set('cache-control', 'no-store');

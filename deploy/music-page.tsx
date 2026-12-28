@@ -72,8 +72,8 @@ export default function MusicPage() {
   const [volume, setVolume] = useState(0.9);
   const [lrcLines, setLrcLines] = useState<LrcLine[]>([]);
   const playTokenRef = useRef(0);
-  const rawUrlRef = useRef('');
-  const proxiedRef = useRef(false);
+  const candidatesRef = useRef<string[]>([]);
+  const candidateIdxRef = useRef(0);
   const lrcBoxRef = useRef<HTMLDivElement | null>(null);
 
   const currentSong = currentIndex >= 0 ? songs[currentIndex] : undefined;
@@ -122,23 +122,35 @@ export default function MusicPage() {
         if (token !== playTokenRef.current) return;
         const audio = audioRef.current;
         if (!audio) return;
-        rawUrlRef.current = url;
-        // http 直链在 https 站点被 iOS 混合内容拦截，直接走本站音频代理；
-        // https 直链先直连，失败时 onError 再切代理重试一次
-        proxiedRef.current = url.startsWith('http://');
-        audio.src = proxiedRef.current
-          ? `/api/music?action=stream&url=${encodeURIComponent(url)}`
-          : url;
+        // 播放候选链：LX 多返回 http 直链（如酷我 CDN），https 站点被混合内容拦截。
+        // 实测酷我 CDN 同路径 https 可用，故先 https 直连（不经代理、支持 Range），
+        // 失败再本站代理（https/http 各一次），任一成功即播。
+        const httpsUrl = url.replace(/^http:\/\//, 'https://');
+        const proxy = (u: string) => `/api/music?action=stream&url=${encodeURIComponent(u)}`;
+        candidatesRef.current = [...new Set([httpsUrl, proxy(httpsUrl), proxy(url)])];
+        candidateIdxRef.current = 0;
         audio.volume = volume;
-        try {
-          await audio.play();
-        } catch (playErr) {
-          if (!proxiedRef.current && token === playTokenRef.current) {
-            proxiedRef.current = true;
-            audio.src = `/api/music?action=stream&url=${encodeURIComponent(url)}`;
-            await audio.play();
-          } else throw playErr;
+        let lastErr: unknown = null;
+        let played = false;
+        while (candidateIdxRef.current < candidatesRef.current.length) {
+          audio.src = candidatesRef.current[candidateIdxRef.current];
+          try {
+            // iOS 上 src 失效时 play() 可能长时间不 reject，加超时切下一候选
+            await Promise.race([
+              audio.play(),
+              new Promise((_, reject) =>
+                setTimeout(() => reject(new Error('音频加载超时')), 12000)
+              ),
+            ]);
+            played = true;
+            break;
+          } catch (playErr) {
+            lastErr = playErr;
+            candidateIdxRef.current += 1;
+            if (token !== playTokenRef.current) return;
+          }
         }
+        if (!played) throw lastErr instanceof Error ? lastErr : new Error('音频加载失败');
         // 歌词异步补，不阻塞播放；失败静默（无歌词）
         api
           .musicLrc(song, src)
@@ -426,15 +438,13 @@ export default function MusicPage() {
         onEnded={() => step(1)}
         onError={() => {
           const audio = audioRef.current;
-          if (audio && rawUrlRef.current && !proxiedRef.current) {
-            proxiedRef.current = true;
-            audio.src = `/api/music?action=stream&url=${encodeURIComponent(rawUrlRef.current)}`;
-            void audio.play().catch(() => {});
-            return;
+          // play() 已 await 时错误由候选链处理；这里处理播放中途断流后的下一候选
+          if (audio && !audio.paused) return;
+          if (currentSong && candidateIdxRef.current >= candidatesRef.current.length) {
+            toast('音频加载失败，可能该曲无版权或源不可用，试试下一首', 'error');
+            setPlaying(false);
+            setLoadingSong(false);
           }
-          if (currentSong) toast('音频加载失败，可能该曲无版权或源不可用，试试下一首', 'error');
-          setPlaying(false);
-          setLoadingSong(false);
         }}
       />
     </div>
