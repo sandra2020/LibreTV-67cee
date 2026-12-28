@@ -371,14 +371,24 @@ async function callLx(
   });
 }
 
-/** LX 取播放地址：优先 320k，失败且脚本声明 128k 时降级重试 */
+/** iOS Safari 可播的音频扩展名（FLAC/APE/WAV/OGG 等会抛 NotSupportedError） */
+export function isPlayableAudioUrl(url: string): boolean {
+  const path = url.split(/[?#]/)[0].toLowerCase();
+  if (/\.(flac|ape|wav|ogg|oga|opus|wma|aiff?|dsf|dff)$/.test(path)) return false;
+  return true; // 无扩展名（如 Meting 302）放行，靠播放失败兜底
+}
+
+/** LX 取播放地址：只请求 128k（mp3）。
+ * 聚合源（如 juhe）320k/128k 都可能竞速返回 FLAC 直链，iOS Safari 不支持 FLAC，
+ * audio.play() 直接抛 NotSupportedError——返回 .flac 等不可播格式判定失败，
+ * 由调用方换酷我官方 mp3 / Meting 网易云 mp3 兜底。 */
 export async function lxMusicUrl(song: MusicSong, source: MusicSourceConfig): Promise<string> {
   const runner = await getRunner(source);
   const decl = runner.sources[platformOf(source, song)];
   const qualitys = decl?.qualitys || [];
   const tries = qualitys.length
-    ? ['320k', '128k'].filter((q) => qualitys.includes(q))
-    : ['320k'];
+    ? ['128k', '320k'].filter((q) => qualitys.includes(q))
+    : ['128k'];
   if (tries.length === 0) tries.push(qualitys[0] || '128k');
   let lastErr: Error | null = null;
   for (const q of tries) {
@@ -386,8 +396,12 @@ export async function lxMusicUrl(song: MusicSong, source: MusicSourceConfig): Pr
       const r = await callLx(source, 'musicUrl', song, q);
       const url =
         typeof r === 'string' ? r : (r as { url?: string } | null)?.url || '';
-      if (/^https?:\/\//.test(url)) return url;
-      lastErr = new Error('洛雪音源未返回播放地址');
+      if (/^https?:\/\//.test(url) && isPlayableAudioUrl(url)) return url;
+      lastErr = new Error(
+        /^https?:\/\//.test(url)
+          ? '洛雪音源返回 FLAC 等 iOS 不可播格式'
+          : '洛雪音源未返回播放地址'
+      );
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));
     }

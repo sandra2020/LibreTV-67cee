@@ -125,6 +125,10 @@ export default function MusicPage() {
         // 播放候选链：LX 多返回 http 直链（如酷我 CDN），https 站点被混合内容拦截。
         // 实测酷我 CDN 同路径 https 可用，故先 https 直连（不经代理、支持 Range），
         // 失败再本站代理（https/http 各一次），任一成功即播。
+        // FLAC 等格式 iOS Safari 直接 NotSupportedError，候选链只放 mp3/m4a/aac
+        if (/\.(flac|ape|wav|ogg|oga|opus|wma)(\?|#|$)/i.test(url)) {
+          throw new Error('该源返回 FLAC 等 iOS 不可播格式，试试下一首');
+        }
         const httpsUrl = url.replace(/^http:\/\//, 'https://');
         const proxy = (u: string) => `/api/music?action=stream&url=${encodeURIComponent(u)}`;
         candidatesRef.current = [...new Set([httpsUrl, proxy(httpsUrl), proxy(url)])];

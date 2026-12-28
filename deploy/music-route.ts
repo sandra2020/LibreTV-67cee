@@ -336,6 +336,25 @@ async function handleGet(req: Request) {
     }
   }
 
+  // 酷我官方 mp3 直链兜底：LX 聚合源常返回 FLAC（iOS Safari 不可播），
+  // 客户端判定不可播后改走这里。antiserver format=mp3 实测返回 https .mp3、206 audio/mpeg。
+  if (action === 'kwurl') {
+    const rid = (sp.get('id') || '').trim().replace(/^MUSIC_/, '');
+    if (!/^\d{1,20}$/.test(rid)) return jsonError('无效的酷我歌曲 id', 400);
+    try {
+      const res = await fetchUpstream(
+        `https://antiserver.kuwo.cn/anti.s?format=mp3&rid=MUSIC_${rid}&type=convert_url`
+      );
+      const url = (await res.text()).trim();
+      if (!/^https?:\/\/[^\s]+\.mp3(\?|$)/i.test(url)) {
+        return jsonError('酷我未返回 mp3 播放地址', 502);
+      }
+      return NextResponse.json({ url: url.replace(/^http:\/\//, 'https://') });
+    } catch (err) {
+      return jsonError(err instanceof Error ? err.message : '酷我取链失败', 502);
+    }
+  }
+
   if (source.type === 'lx') {
     return jsonError('洛雪音源的播放/歌词在浏览器沙箱取链，不走服务端', 400);
   }
@@ -353,7 +372,7 @@ async function handleGet(req: Request) {
       const blocked = await guardUpstream(source.url);
       if (blocked) return blocked;
       const res = await fetchUpstream(
-        buildUrl(source.url, { types: 'url', id, source: server, br: '320' })
+        buildUrl(source.url, { types: 'url', id, source: server, br: '128' })
       );
       if (!res.ok) throw new Error(`GDStudio 取播放地址 HTTP ${res.status}`);
       const data: unknown = await res.json().catch(() => null);
