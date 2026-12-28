@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, MusicSourceConfig, SourceSearchOutcome } from './types';
 import { normalizeDoubanCategories, type DoubanCategory } from './douban-categories';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
@@ -230,6 +230,13 @@ interface AppState extends AppSettings {
   liveRecent: LiveRecentEntry[];
   /** 测活结果缓存（6 小时有效，跨会话持久化） */
   liveProbeResults: Record<string, LiveProbeEntry>;
+  /** —— 音乐模块 —— */
+  /** 订阅预置音乐源（服务端下发，不持久化） */
+  musicEnvSources: MusicSourceConfig[];
+  /** 用户自加音乐源（持久化） */
+  customMusicSources: MusicSourceConfig[];
+  /** 当前选中的音乐源 key（持久化；空 = 默认第一个预置源） */
+  selectedMusicSourceKey: string;
   /** 点播源健康度（随搜索滚动更新，跨会话持久化） */
   sourceHealth: Record<string, SourceHealthEntry>;
   /** 画质缓存（按 `sourceKey:vodId`）：播放实测与搜索时懒探测共用一份 */
@@ -263,6 +270,11 @@ interface AppState extends AppSettings {
   /** 用订阅内容整体替换该订阅名下的直播源，返回新增数量 */
   applySubscriptionLive: (subUrl: string, list: Omit<LiveSourceConfig, 'key'>[]) => number;
   setLiveEnvSources: (list: LiveSourceConfig[]) => void;
+  setMusicEnvSources: (list: MusicSourceConfig[]) => void;
+  addMusicSource: (src: Omit<MusicSourceConfig, 'key'>) => void;
+  updateMusicSource: (key: string, patch: Partial<Omit<MusicSourceConfig, 'key'>>) => void;
+  removeMusicSource: (key: string) => void;
+  setSelectedMusicSource: (key: string) => void;
   addLiveSubscription: (url: string, name?: string, epg?: string) => void;
   /** 删除直播源；返回被删快照供撤销，不存在时返回 null */
   removeLiveSubscription: (url: string) => RemovedLiveSnapshot | null;
@@ -328,6 +340,28 @@ export function normalizeSourceUrl(url: string): string {
 }
 
 /** 全部可用直播源（预置 + 用户订阅）合并视图；与预置同 URL 的用户源去重隐藏（数据保留） */
+/** 音乐源 URL 归一化（去尾斜杠、协议/主机小写，保留路径与查询串）：仅用于去重判定 */
+export function normalizeMusicUrl(url: string): string {
+  const trimmed = url.trim();
+  try {
+    const u = new URL(trimmed);
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/** 全部可用音乐源（预置 + 自加）合并视图；与预置同 URL 的自加源去重隐藏（数据保留） */
+export function allMusicSources(
+  state: Pick<AppState, 'musicEnvSources' | 'customMusicSources'>
+): MusicSourceConfig[] {
+  const presetUrls = new Set(state.musicEnvSources.map((s) => normalizeMusicUrl(s.url)));
+  return [
+    ...state.musicEnvSources,
+    ...state.customMusicSources.filter((s) => !presetUrls.has(normalizeMusicUrl(s.url))),
+  ];
+}
+
 export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSubscriptions'>): LiveSourceConfig[] {
   const presetUrls = new Set(state.liveEnvSources.map((s) => normalizeSourceUrl(s.url)));
   return [
@@ -366,6 +400,9 @@ export const useAppStore = create<AppState>()(
       liveFavorites: [],
       liveRecent: [],
       liveProbeResults: {},
+      musicEnvSources: [],
+      customMusicSources: [],
+      selectedMusicSourceKey: '',
       sourceHealth: {},
       qualityMap: {},
       envSubsSeen: [],
@@ -647,6 +684,43 @@ export const useAppStore = create<AppState>()(
         });
       },
 
+      setMusicEnvSources: (list) => {
+        // 去重：已选中的自加源若与预置同 URL，选中状态映射到预置源（自加数据保留）
+        const envKeyByUrl = new Map(list.map((s) => [normalizeMusicUrl(s.url), s.key]));
+        const cur = get().selectedMusicSourceKey;
+        const custom = get().customMusicSources.find((a) => a.key === cur);
+        const remapped = (custom && envKeyByUrl.get(normalizeMusicUrl(custom.url))) || cur;
+        set({ musicEnvSources: list, selectedMusicSourceKey: remapped });
+      },
+
+      addMusicSource: (src) => {
+        const list = get().customMusicSources;
+        let i = 0;
+        const used = new Set(list.map((a) => a.key));
+        while (used.has(`music_custom_${i}`)) i++;
+        const entry: MusicSourceConfig = { ...src, key: `music_custom_${i}` };
+        // 新源成为当前选中源（与点播单选语义一致：加了就用它）
+        set({ customMusicSources: [...list, entry], selectedMusicSourceKey: entry.key });
+      },
+
+      updateMusicSource: (key, patch) => {
+        set({
+          customMusicSources: get().customMusicSources.map((a) =>
+            a.key === key ? { ...a, ...patch } : a
+          ),
+        });
+      },
+
+      removeMusicSource: (key) => {
+        set({
+          customMusicSources: get().customMusicSources.filter((a) => a.key !== key),
+          selectedMusicSourceKey:
+            get().selectedMusicSourceKey === key ? '' : get().selectedMusicSourceKey,
+        });
+      },
+
+      setSelectedMusicSource: (key) => set({ selectedMusicSourceKey: key }),
+
       addLiveSubscription: (url, name, epg) => {
         const trimmed = url.trim();
         if (!trimmed || get().liveSubscriptions.some((s) => s.url === trimmed)) return;
@@ -910,11 +984,14 @@ export const useAppStore = create<AppState>()(
       //     与旧行为完全一致，因此无需改写存量数据，仅借版本号让 migrate 跑一遍。
       // v9：首页推荐新增自定义栏目列表；老快照补空数组，继续使用内置分类。
       // 此前未声明 version 的存量数据会被视为 v0 并走 migrate 补齐。
-      version: 9,
+      version: 10,
       migrate: (persisted, version) => {
         const state = { ...((persisted ?? {}) as Partial<AppState>) };
         if (!Array.isArray(state.liveRecent)) state.liveRecent = [];
         if (!Array.isArray(state.liveSubscriptions)) state.liveSubscriptions = [];
+        // v10：音乐源（自加源 + 选中 key），老快照缺字段时补默认值
+        if (!Array.isArray(state.customMusicSources)) state.customMusicSources = [];
+        if (typeof state.selectedMusicSourceKey !== 'string') state.selectedMusicSourceKey = '';
 
         // v3 的片头/片尾双标记 → v4 的 segments（纯函数，脏数据在内部丢弃）
         state.skipMarks = migrateSkipMarks(
@@ -982,6 +1059,8 @@ export const useAppStore = create<AppState>()(
         liveSelectedUrls: s.liveSelectedUrls,
         liveFavorites: s.liveFavorites,
         liveRecent: s.liveRecent,
+        customMusicSources: s.customMusicSources,
+        selectedMusicSourceKey: s.selectedMusicSourceKey,
         sourceHealth: s.sourceHealth,
         qualityMap: s.qualityMap,
         envSubsSeen: s.envSubsSeen,

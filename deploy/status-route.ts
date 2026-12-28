@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { isPasswordConfigured, sessionFromCookieHeader } from '@/lib/auth';
 import { getEnvSources } from '@/lib/env-sources';
 import { getEnvLiveSources } from '@/lib/env-live-sources';
+import { getEnvMusicSources } from '@/lib/env-music-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
@@ -21,6 +22,8 @@ export async function GET(req: Request) {
     defaultSources: await getEnvSources(),
     // 预置直播源（M3U 订阅）：订阅读取 liveSources，失败回退 DEFAULT_LIVE_SOURCES
     defaultLiveSources: await getEnvLiveSources(),
+    // 预置音乐源：订阅读取 musicSources，失败/无字段回退内置 Meting 网易云
+    defaultMusicSources: await getEnvMusicSources(),
     // 部署者通过 DEFAULT_SUBSCRIPTIONS 预置的 SourceList 订阅链接
     defaultSubscriptions: getEnvSubscriptions(),
     // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的首页推荐数据源默认值（未配置时为 null）

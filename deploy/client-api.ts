@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -335,6 +335,36 @@ export const api = {
     if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
 
     await consumeNdjson<LiveProbeResult>(res, onResult);
+  },
+
+  /** 音乐搜索（/api/music?action=search）：source 传 key，自定义源另带 url/type/server 供服务端解析 */
+  musicSearch: (q: string, source: MusicSourceConfig, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'search', q, source: source.key,
+      sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',
+    });
+    return request<MusicSearchResponse>(`/api/music?${sp.toString()}`, { signal });
+  },
+
+  /** 取播放地址（meting 服务端直接拼 302 地址，gdstudio 服务端代查后返回直链） */
+  musicUrl: (song: MusicSong, source: MusicSourceConfig, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'url', id: song.urlId || song.id, source: source.key,
+      sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',
+    });
+    return request<{ url: string }>(`/api/music?${sp.toString()}`, { signal });
+  },
+
+  /** 取歌词文本（LRC 原文）；失败返回空串不打扰播放 */
+  musicLrc: async (song: MusicSong, source: MusicSourceConfig, signal?: AbortSignal): Promise<string> => {
+    const sp = new URLSearchParams({
+      action: 'lrc', id: song.lyricId || song.id, source: source.key,
+      sourceUrl: source.url, sourceType: source.type, server: source.server || 'netease',
+    });
+    const res = await fetch(`/api/music?${sp.toString()}`, { signal });
+    throwForAuthStatus(res);
+    if (!res.ok) return '';
+    return res.text();
   },
 };
 

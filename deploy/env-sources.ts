@@ -1,9 +1,10 @@
-import type { LiveSourceConfig, SourceConfig } from './types';
+import type { LiveSourceConfig, MusicSourceConfig, SourceConfig } from './types';
 
 /**
  * 预置采集站与直播源：优先从 SOURCES_SUBSCRIPTION_URL 订阅 JSON 远程读取，
  * 格式 { name, version, sources: [{ name, url, detail?, isAdult? }],
- *        liveSources: [{ name, url, epg? }] }
+ *        liveSources: [{ name, url, epg? }],
+ *        musicSources: [{ name, url, type: 'meting' | 'gdstudio', server? }] }
  * （sources 也兼容直接给数组，此时无直播源）。
  * 结果在服务端缓存 10 分钟（点播与直播共用同一次拉取），订阅更新后
  * 最多 10 分钟生效；拉取失败时用上次成功结果，再失败回退到
@@ -22,6 +23,8 @@ interface SubscriptionData {
   sources: SourceConfig[];
   /** null = 订阅里没有 liveSources 字段，直播源回退环境变量 */
   liveSources: LiveSourceConfig[] | null;
+  /** null = 订阅里没有 musicSources 字段，音乐源回退内置默认 */
+  musicSources: MusicSourceConfig[] | null;
 }
 
 let cache: { at: number; data: SubscriptionData } | null = null;
@@ -81,6 +84,36 @@ export function parseLiveSources(parsed: unknown): LiveSourceConfig[] | null {
   });
 }
 
+/** 解析音乐源数组；无字段/空数组返回 null（回退内置默认），格式错误抛错由调用方处理 */
+export function parseMusicSources(parsed: unknown): MusicSourceConfig[] | null {
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : (parsed as { musicSources?: unknown })?.musicSources;
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  return arr.map((item, i) => {
+    if (typeof item !== 'object' || item === null) {
+      throw new Error(`音乐源第 ${i + 1} 项不是对象`);
+    }
+    const { name, url, type, server } = item as Record<string, unknown>;
+    if (typeof name !== 'string' || !name.trim()) {
+      throw new Error(`音乐源第 ${i + 1} 项缺少 name`);
+    }
+    if (typeof url !== 'string' || !/^https?:\/\//.test(url.trim())) {
+      throw new Error(`音乐源第 ${i + 1} 项的 url 必须以 http:// 或 https:// 开头`);
+    }
+    if (type !== 'meting' && type !== 'gdstudio') {
+      throw new Error(`音乐源第 ${i + 1} 项的 type 必须是 meting 或 gdstudio`);
+    }
+    return {
+      key: `envmusic_${i}`,
+      name: name.trim(),
+      url: url.trim(),
+      type,
+      server: typeof server === 'string' && server.trim() ? server.trim() : undefined,
+    };
+  });
+}
+
 function fallbackSources(): SourceConfig[] {
   const raw = process.env.DEFAULT_SOURCES;
   if (raw && raw.trim()) {
@@ -94,7 +127,7 @@ function fallbackSources(): SourceConfig[] {
 }
 
 function fallbackData(): SubscriptionData {
-  return { sources: fallbackSources(), liveSources: null };
+  return { sources: fallbackSources(), liveSources: null, musicSources: null };
 }
 
 async function fetchSubscription(url: string): Promise<SubscriptionData> {
@@ -112,7 +145,14 @@ async function fetchSubscription(url: string): Promise<SubscriptionData> {
     // 直播源格式坏不拖垮点播源：只回退直播源
     console.warn('[sandrass] 订阅 liveSources 解析失败，直播源回退环境变量：', err instanceof Error ? err.message : err);
   }
-  return { sources, liveSources };
+  let musicSources: MusicSourceConfig[] | null = null;
+  try {
+    musicSources = parseMusicSources(parsed);
+  } catch (err) {
+    // 音乐源格式坏不拖垮点播源：只回退音乐源
+    console.warn('[sandrass] 订阅 musicSources 解析失败，音乐源回退内置默认：', err instanceof Error ? err.message : err);
+  }
+  return { sources, liveSources, musicSources };
 }
 
 async function getSubscriptionData(): Promise<SubscriptionData> {
@@ -143,4 +183,9 @@ export async function getEnvSources(): Promise<SourceConfig[]> {
 /** 订阅里的直播源；订阅无 liveSources 字段或拉取失败时返回 null，由调用方回退环境变量 */
 export async function getSubscriptionLiveSources(): Promise<LiveSourceConfig[] | null> {
   return (await getSubscriptionData()).liveSources;
+}
+
+/** 订阅里的音乐源；订阅无 musicSources 字段或拉取失败时返回 null，由调用方回退内置默认 */
+export async function getSubscriptionMusicSources(): Promise<MusicSourceConfig[] | null> {
+  return (await getSubscriptionData()).musicSources;
 }

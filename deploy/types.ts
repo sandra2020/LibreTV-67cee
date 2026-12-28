@@ -180,6 +180,8 @@ export interface AuthStatusResponse {
   defaultSources: SourceConfig[];
   /** 部署者通过 DEFAULT_LIVE_SOURCES 环境变量预置的直播源（未配置时为空数组） */
   defaultLiveSources: LiveSourceConfig[];
+  /** 订阅 musicSources 预置的音乐源（无字段时服务端回退内置 Meting 网易云）；老服务端可能缺失，故可选 */
+  defaultMusicSources?: MusicSourceConfig[];
   /** 部署者通过 DEFAULT_SUBSCRIPTIONS 环境变量预置的 SourceList 订阅链接（未配置时为空数组） */
   defaultSubscriptions: { url: string; name?: string; refreshDays?: number }[];
   /** 部署者通过 DEFAULT_RECOMMEND_SOURCE 环境变量指定的首页推荐数据源默认值（未配置时为 null） */
@@ -236,6 +238,41 @@ export interface LiveEpgResponse {
   current?: EpgProgram;
   next?: EpgProgram;
   programs: EpgProgram[];
+}
+
+// —— 音乐 ——
+
+/** 音乐源类型：meting（Meting API 基址）/ gdstudio（GDStudio api.php 基址） */
+export type MusicSourceType = 'meting' | 'gdstudio';
+
+/** 音乐源配置（订阅预置或用户自加） */
+export interface MusicSourceConfig {
+  key: string;
+  name: string;
+  /** meting 基址如 https://api.injahow.cn/meting/ ；gdstudio 基址如 https://music-api.gdstudio.xyz/api.php */
+  url: string;
+  type: MusicSourceType;
+  /** 平台标识，默认 netease（meting 的 server / gdstudio 的 source 参数） */
+  server?: string;
+}
+
+/** 搜索结果单曲 */
+export interface MusicSong {
+  id: string;
+  name: string;
+  artist: string;
+  album?: string;
+  pic?: string;
+  /** 时长（秒） */
+  duration?: number;
+  /** gdstudio 专用：播放/歌词/封面各自的 id（缺失时回退 id） */
+  urlId?: string;
+  lyricId?: string;
+  picId?: string;
+}
+
+export interface MusicSearchResponse {
+  list: MusicSong[];
 }
 
 // —— 数据源订阅 ——
