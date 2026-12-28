@@ -184,6 +184,8 @@ export interface AuthStatusResponse {
   defaultMusicSources?: MusicSourceConfig[];
   /** 订阅 bookSources 预置的书源合集地址（无字段时服务端回退默认合集）；老服务端可能缺失，故可选 */
   defaultBookCollections?: BookCollectionConfig[];
+  /** 订阅 comicSources 预置的漫画源合集地址（无字段时服务端回退默认合集）；老服务端可能缺失，故可选 */
+  defaultComicCollections?: BookCollectionConfig[];
   /** 部署者通过 DEFAULT_SUBSCRIPTIONS 环境变量预置的 SourceList 订阅链接（未配置时为空数组） */
   defaultSubscriptions: { url: string; name?: string; refreshDays?: number }[];
   /** 部署者通过 DEFAULT_RECOMMEND_SOURCE 环境变量指定的首页推荐数据源默认值（未配置时为 null） */
@@ -347,6 +349,13 @@ export interface NovelContentResponse {
   title?: string;
   /** 正文纯文本段落 */
   paragraphs: string[];
+  nextUrl?: string;
+}
+
+/** 漫画章节图片响应 */
+export interface ComicContentResponse {
+  /** 章节图片地址（阅读页代理优先加载） */
+  images: string[];
   nextUrl?: string;
 }
 

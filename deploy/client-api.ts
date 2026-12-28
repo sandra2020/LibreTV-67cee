@@ -1,7 +1,7 @@
 'use client';
 
 import { lxLyric, lxMusicUrl } from './lx-runner';
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig, BookSourceInfo, NovelSearchResponse, NovelInfoResponse, NovelTocResponse, NovelContentResponse, NovelExploreResponse } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, HomeResponse, ArtDetailResponse, MusicSearchResponse, MusicSong, MusicSourceConfig, BookSourceInfo, NovelSearchResponse, NovelInfoResponse, NovelTocResponse, NovelContentResponse, NovelExploreResponse, ComicContentResponse } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -443,6 +443,52 @@ export const api = {
       action: 'content', chapterUrl, collection: source.collection, source: source.name,
     });
     return request<NovelContentResponse>(`/api/novel?${sp.toString()}`, { signal });
+  },
+
+  /** 漫画源清单：展开预置合集 + 客户端自加合集 */
+  comicSources: (customCollections: string[], signal?: AbortSignal) => {
+    const sp = new URLSearchParams({ action: 'sources' });
+    if (customCollections.length > 0) sp.set('collections', customCollections.join(','));
+    return request<{ list: BookSourceInfo[]; failures: { collection: string; error: string }[] }>(
+      `/api/comic?${sp.toString()}`,
+      { signal }
+    );
+  },
+
+  comicExplore: (source: BookSourceInfo, cat: number, page: number, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'explore', cat: String(cat), page: String(page),
+      collection: source.collection, source: source.name,
+    });
+    return request<NovelExploreResponse>(`/api/comic?${sp.toString()}`, { signal });
+  },
+
+  comicSearch: (q: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'search', q, collection: source.collection, source: source.name,
+    });
+    return request<NovelSearchResponse>(`/api/comic?${sp.toString()}`, { signal });
+  },
+
+  comicInfo: (bookUrl: string, name: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'info', bookUrl, name, collection: source.collection, source: source.name,
+    });
+    return request<NovelInfoResponse>(`/api/comic?${sp.toString()}`, { signal });
+  },
+
+  comicToc: (tocUrl: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'toc', tocUrl, collection: source.collection, source: source.name,
+    });
+    return request<NovelTocResponse>(`/api/comic?${sp.toString()}`, { signal });
+  },
+
+  comicContent: (chapterUrl: string, source: BookSourceInfo, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({
+      action: 'content', chapterUrl, collection: source.collection, source: source.name,
+    });
+    return request<ComicContentResponse>(`/api/comic?${sp.toString()}`, { signal });
   },
 };
 

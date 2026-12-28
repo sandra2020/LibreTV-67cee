@@ -244,6 +244,10 @@ interface AppState extends AppSettings {
   customBookCollections: BookCollectionConfig[];
   /** 当前选中的书源（合集地址 + 书源名，持久化；空 = 默认第一个） */
   selectedBookSource: { collection: string; name: string } | null;
+  /** —— 漫画模块 —— */
+  comicEnvCollections: BookCollectionConfig[];
+  customComicCollections: BookCollectionConfig[];
+  selectedComicSource: { collection: string; name: string } | null;
   /** 点播源健康度（随搜索滚动更新，跨会话持久化） */
   sourceHealth: Record<string, SourceHealthEntry>;
   /** 画质缓存（按 `sourceKey:vodId`）：播放实测与搜索时懒探测共用一份 */
@@ -287,6 +291,11 @@ interface AppState extends AppSettings {
   updateBookCollection: (key: string, patch: Partial<Omit<BookCollectionConfig, 'key'>>) => void;
   removeBookCollection: (key: string) => void;
   setSelectedBookSource: (sel: { collection: string; name: string } | null) => void;
+  setComicEnvCollections: (list: BookCollectionConfig[]) => void;
+  addComicCollection: (src: Omit<BookCollectionConfig, 'key'>) => void;
+  updateComicCollection: (key: string, patch: Partial<Omit<BookCollectionConfig, 'key'>>) => void;
+  removeComicCollection: (key: string) => void;
+  setSelectedComicSource: (sel: { collection: string; name: string } | null) => void;
   addLiveSubscription: (url: string, name?: string, epg?: string) => void;
   /** 删除直播源；返回被删快照供撤销，不存在时返回 null */
   removeLiveSubscription: (url: string) => RemovedLiveSnapshot | null;
@@ -385,6 +394,17 @@ export function allBookCollections(
   ];
 }
 
+/** 全部漫画源合集（预置 + 自加）合并视图；与预置同 URL 的自加合集去重隐藏 */
+export function allComicCollections(
+  state: Pick<AppState, 'comicEnvCollections' | 'customComicCollections'>
+): BookCollectionConfig[] {
+  const presetUrls = new Set(state.comicEnvCollections.map((s) => normalizeMusicUrl(s.url)));
+  return [
+    ...state.comicEnvCollections,
+    ...state.customComicCollections.filter((s) => !presetUrls.has(normalizeMusicUrl(s.url))),
+  ];
+}
+
 export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSubscriptions'>): LiveSourceConfig[] {
   const presetUrls = new Set(state.liveEnvSources.map((s) => normalizeSourceUrl(s.url)));
   return [
@@ -429,6 +449,9 @@ export const useAppStore = create<AppState>()(
       bookEnvCollections: [],
       customBookCollections: [],
       selectedBookSource: null,
+      comicEnvCollections: [],
+      customComicCollections: [],
+      selectedComicSource: null,
       sourceHealth: {},
       qualityMap: {},
       envSubsSeen: [],
@@ -773,6 +796,32 @@ export const useAppStore = create<AppState>()(
 
       setSelectedBookSource: (sel) => set({ selectedBookSource: sel }),
 
+      setComicEnvCollections: (list) => set({ comicEnvCollections: list }),
+
+      addComicCollection: (src) => {
+        const list = get().customComicCollections;
+        let i = 0;
+        const used = new Set(list.map((a) => a.key));
+        while (used.has(`comic_custom_${i}`)) i++;
+        set({ customComicCollections: [...list, { ...src, key: `comic_custom_${i}` }] });
+      },
+
+      updateComicCollection: (key, patch) => {
+        set({
+          customComicCollections: get().customComicCollections.map((a) =>
+            a.key === key ? { ...a, ...patch } : a
+          ),
+        });
+      },
+
+      removeComicCollection: (key) => {
+        set({
+          customComicCollections: get().customComicCollections.filter((a) => a.key !== key),
+        });
+      },
+
+      setSelectedComicSource: (sel) => set({ selectedComicSource: sel }),
+
       addLiveSubscription: (url, name, epg) => {
         const trimmed = url.trim();
         if (!trimmed || get().liveSubscriptions.some((s) => s.url === trimmed)) return;
@@ -1036,7 +1085,7 @@ export const useAppStore = create<AppState>()(
       //     与旧行为完全一致，因此无需改写存量数据，仅借版本号让 migrate 跑一遍。
       // v9：首页推荐新增自定义栏目列表；老快照补空数组，继续使用内置分类。
       // 此前未声明 version 的存量数据会被视为 v0 并走 migrate 补齐。
-      version: 11,
+      version: 12,
       migrate: (persisted, version) => {
         const state = { ...((persisted ?? {}) as Partial<AppState>) };
         if (!Array.isArray(state.liveRecent)) state.liveRecent = [];
@@ -1048,6 +1097,11 @@ export const useAppStore = create<AppState>()(
         if (!Array.isArray(state.customBookCollections)) state.customBookCollections = [];
         if (!state.selectedBookSource || typeof state.selectedBookSource !== 'object') {
           state.selectedBookSource = null;
+        }
+        // v12：漫画源合集（自加合集 + 选中漫画源）
+        if (!Array.isArray(state.customComicCollections)) state.customComicCollections = [];
+        if (!state.selectedComicSource || typeof state.selectedComicSource !== 'object') {
+          state.selectedComicSource = null;
         }
 
         // v3 的片头/片尾双标记 → v4 的 segments（纯函数，脏数据在内部丢弃）
@@ -1120,6 +1174,8 @@ export const useAppStore = create<AppState>()(
         selectedMusicSourceKey: s.selectedMusicSourceKey,
         customBookCollections: s.customBookCollections,
         selectedBookSource: s.selectedBookSource,
+        customComicCollections: s.customComicCollections,
+        selectedComicSource: s.selectedComicSource,
         sourceHealth: s.sourceHealth,
         qualityMap: s.qualityMap,
         envSubsSeen: s.envSubsSeen,

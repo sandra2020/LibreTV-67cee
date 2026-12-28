@@ -19,6 +19,7 @@ cp deploy/live-source-manager.tsx /tmp/libretv-build/src/components/live-source-
 cp deploy/music-source-manager.tsx /tmp/libretv-build/src/components/music-source-manager.tsx
 cp deploy/lx-runner.ts /tmp/libretv-build/src/lib/lx-runner.ts
 cp deploy/book-source-manager.tsx /tmp/libretv-build/src/components/book-source-manager.tsx
+cp deploy/comic-source-manager.tsx /tmp/libretv-build/src/components/comic-source-manager.tsx
 cp deploy/subscription-sync.ts /tmp/libretv-build/src/lib/subscription-sync.ts
 cp deploy/site-footer.tsx /tmp/libretv-build/src/components/site-footer.tsx
 cp deploy/about-page.tsx /tmp/libretv-build/src/app/about/page.tsx
@@ -41,6 +42,11 @@ mkdir -p /tmp/libretv-build/src/app/api/novel
 cp deploy/novel-route.ts /tmp/libretv-build/src/app/api/novel/route.ts
 mkdir -p /tmp/libretv-build/src/app/novel
 cp deploy/novel-page.tsx /tmp/libretv-build/src/app/novel/page.tsx
+cp deploy/env-comic-sources.ts /tmp/libretv-build/src/lib/env-comic-sources.ts
+mkdir -p /tmp/libretv-build/src/app/api/comic
+cp deploy/comic-route.ts /tmp/libretv-build/src/app/api/comic/route.ts
+mkdir -p /tmp/libretv-build/src/app/comic
+cp deploy/comic-page.tsx /tmp/libretv-build/src/app/comic/page.tsx
 mkdir -p /tmp/libretv-build/src/app/api/status
 cp deploy/status-route.ts /tmp/libretv-build/src/app/api/status/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/

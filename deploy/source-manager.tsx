@@ -8,6 +8,7 @@ import { Icon, type IconName } from './icon';
 import { LiveSourceManager } from './live-source-manager';
 import { MusicSourceManager } from './music-source-manager';
 import { BookSourceManager } from './book-source-manager';
+import { ComicSourceManager } from './comic-source-manager';
 import {
   HealthBadge,
   SearchInput,
@@ -49,7 +50,7 @@ import { buildTvboxConfig } from '@/lib/tvbox-export';
  */
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'music' | 'book' | 'subs' | 'playback' | 'image' | 'home' | 'io';
+type SecondaryTab = 'vod' | 'live' | 'music' | 'book' | 'comic' | 'subs' | 'playback' | 'image' | 'home' | 'io';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '源管理', icon: 'link' },
@@ -63,6 +64,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
     { id: 'live', label: '直播源' },
     { id: 'music', label: '音乐源' },
     { id: 'book', label: '书源' },
+    { id: 'comic', label: '漫画源' },
     { id: 'subs', label: '数据源订阅' },
   ],
   prefs: [
@@ -147,6 +149,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       {current === 'live' && <LiveSourceManager />}
       {current === 'music' && <MusicSourceManager />}
       {current === 'book' && <BookSourceManager />}
+      {current === 'comic' && <ComicSourceManager />}
       {current === 'playback' && <PlaybackPanel />}
       {current === 'image' && <ImagePanel />}
       {current === 'home' && <HomePanel />}

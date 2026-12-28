@@ -223,6 +223,9 @@ export async function applyEnvPresets(
   if (Array.isArray(status.defaultBookCollections)) {
     useAppStore.getState().setBookEnvCollections(status.defaultBookCollections);
   }
+  if (Array.isArray(status.defaultComicCollections)) {
+    useAppStore.getState().setComicEnvCollections(status.defaultComicCollections);
+  }
   if (Array.isArray(status.defaultSubscriptions) && status.defaultSubscriptions.length > 0) {
     await syncEnvSubscriptions(status.defaultSubscriptions);
   }
