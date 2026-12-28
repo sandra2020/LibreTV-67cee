@@ -12,7 +12,7 @@ export const runtime = 'nodejs';
  * 取 art 接口 ac=detail&ids= 的 art_content，服务端清洗 HTML 后返回，
  * 图片改走 /api/proxy。正文不写日志。
  */
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
@@ -63,6 +63,19 @@ export async function POST(req: Request) {
     };
     setCache(cacheKey, result, 5 * 60 * 1000);
     return NextResponse.json(result);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : '请求失败' },
+      { status: 502 }
+    );
+  }
+}
+
+
+/** 顶层兜底：任何未捕获异常都返回 JSON 502，避免整页 Internal Server Error */
+export async function POST(req: Request) {
+  try {
+    return await handlePost(req);
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : '请求失败' },

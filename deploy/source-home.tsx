@@ -121,7 +121,7 @@ export function SourceHome({
         <span className="ml-1 text-xs text-faint">{source.name}</span>
       </div>
       {path.map((node, level) =>
-        node.children.length > 0 ? (
+        (node.children?.length ?? 0) > 0 ? (
           <div
             key={`${node.kind ?? 'vod'}:${node.id}`}
             className="flex flex-wrap items-center gap-1.5 mb-4"
@@ -129,7 +129,7 @@ export function SourceHome({
             aria-label={`${node.name}子分类`}
           >
             {chip('全部', path.length === level + 1, () => selectPath(path.slice(0, level + 1)))}
-            {node.children.map((child) =>
+            {(node.children ?? []).map((child) =>
               chip(
                 child.name,
                 path[level + 1]?.id === child.id && path[level + 1]?.kind === child.kind,

@@ -153,7 +153,7 @@ async function fetchArtFallbackSection(
   return fetchArtSection(artBase, source, artClasses, matched, page, empty.key, cat.type_name);
 }
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
@@ -254,6 +254,19 @@ export async function POST(req: Request) {
     const result: HomeResponse = { sourceName: source.name, sections, categories };
     setCache(cacheKey, result, HOME_CACHE_TTL);
     return NextResponse.json(result);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : '请求失败' },
+      { status: 502 }
+    );
+  }
+}
+
+
+/** 顶层兜底：任何未捕获异常都返回 JSON 502，避免整页 Internal Server Error */
+export async function POST(req: Request) {
+  try {
+    return await handlePost(req);
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : '请求失败' },
