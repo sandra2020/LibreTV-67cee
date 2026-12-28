@@ -31,6 +31,13 @@ export const runtime = 'nodejs';
  * GET /api/comic?action=info&collection=&source=&bookUrl=
  * GET /api/comic?action=toc&collection=&source=&tocUrl=
  * GET /api/comic?action=content&collection=&source=&chapterUrl=
+ * GET /api/comic?action=image&u=<图片地址>
+ *   本站图片代理：服务端代抓并对 XOR 加密图片（前 100 字节）解密后返回，
+ *   供原生源封面/章节图使用（鉴权同上，浏览器 img 同源带 cookie）。
+ *
+ * 内置源除 Legado 规则外还有服务端原生源（native 字段，与 Legado 并列）：
+ * SM涩漫18（18+，黄色过滤开启时隐藏，关闭时排内置首位为默认源），
+ * 按其 Venera 脚本的 API 规则在服务端实现，脚本本身不运行、不下发。
  *
  * 子请求预算：合集拉取走 10 分钟缓存（每合集最多 1 次），
  * 搜索/详情/目录/章节图片各 1 次上游请求（目录多页时最多再跟 2 页）。
@@ -50,6 +57,8 @@ interface LegadoSource {
   bookSourceGroup?: string;
   enabled?: boolean;
   adult?: boolean;
+  /** 服务端原生源标识（如 'sm-seman'）：不走 Legado 规则，见下方原生处理 */
+  native?: string;
   bookSourceType?: number;
   searchUrl?: string;
   exploreUrl?: string;
@@ -71,8 +80,22 @@ function jsonError(message: string, status: number) {
 /** 拉取并缓存一个 Legado 漫画源合集（JSON 数组）；失败抛错由调用方处理 */
 const BUILTIN_COLLECTION = 'builtin:comic';
 
-/** 内置漫画源规则（实测可达）：包子漫画镜像站 + 肉漫天堂（成人，黄色过滤隐藏） */
+/**
+ * 内置漫画源：SM涩漫18 原生源（18+，排首位——黄色过滤关闭时为默认源，
+ * 开启时隐藏）+ 包子漫画镜像站 + 肉漫天堂（成人，黄色过滤隐藏）。
+ * 注：SM涩漫18 的 API 主机在部署环境直连曾返回 404（nginx），
+ * 可能为地区/出口限制或主机失效；实现按其脚本规则，未实测通。
+ */
 const BUILTIN_SOURCES: LegadoSource[] = [
+  {
+    bookSourceName: 'SM涩漫18',
+    bookSourceUrl: 'https://smmm.bahfn.cn/jbapi',
+    bookSourceGroup: '漫画',
+    bookSourceType: 2,
+    adult: true,
+    native: 'sm-seman',
+    searchUrl: 'native:sm-seman',
+  },
   {
     bookSourceName: '包子漫画',
     bookSourceUrl: 'https://www.baozimhcn.com',
@@ -163,7 +186,7 @@ function isComicSource(src: LegadoSource): boolean {
   );
 }
 
-const ADULT_HINT = /肉漫|成人|18\+|hentai|里番|福利|绅士/i;
+const ADULT_HINT = /肉漫|涩漫|成人|18\+|hentai|里番|福利|绅士/i;
 function isAdultSource(src: LegadoSource): boolean {
   return (
     src.adult === true ||
@@ -209,6 +232,567 @@ async function resolveSource(
   if (!collectionUrl || !sourceName) return null;
   const sources = await loadCollection(collectionUrl);
   return sources.find((s) => s.bookSourceName === sourceName) ?? null;
+}
+
+/* ================= SM涩漫18 原生源（服务端实现，与 Legado 并列） =================
+ * 规则来自其 Venera ComicSource 脚本的只读分析（脚本不运行）：
+ * - API host https://smmm.bahfn.cn/jbapi；先 GET /user/autoUser/null/null/null
+ *   拿 token，后续请求头 token。
+ * - 响应信封 {code, enc, data}；enc 时 data 解码 =
+ *   base64 解码 → 字符串反转 → base64 解码 → JSON。
+ * - 分类：58推荐/59最新/60同人/61韩漫 等；oneTabIds(58/63/65/69) 走
+ *   GET /manhua/fengleidata/{tid}/hjm.ojbk 分组 list 展平分页，
+ *   其余分类走搜索关键词。
+ * - 搜索 POST /manhua/searchv2/{page}/20/hjm.ojbk，
+ *   body {name: base64(utf8 关键词)}，返回 records/pages。
+ * - 详情 GET /manhua/datav2/1/{id}/hjm.ojbk 返回 manhua + zhangjie 章节。
+ * - 章节 GET /manhua/data/zjv2/{epId}/hjm.ojbk 返回 imgurl 逗号分隔图片。
+ * - 图片可能 XOR 加密前 100 字节（key=2019ysapp7527，非图片魔数时），
+ *   封面原经脚本的图片代理；本站统一走 action=image 代抓 + XOR 解密。
+ * - 保留脚本的未成年相关标题/标签过滤（命中条目不下发）。
+ * 客户端定位用伪地址 sm://comic/{id}、sm://toc/{id}、sm://chapter/{epId}，
+ * 与 Legado 的真实 URL 并列，互不影响。
+ */
+
+const SM_HOST = 'https://smmm.bahfn.cn/jbapi';
+const SM_ORIGIN = 'https://smmm.bahfn.cn';
+const SM_IMG_PROXY_PREFIX = 'http://23.238.54.221/sm/img?u=';
+const SM_XOR_KEY = '2019ysapp7527';
+const SM_TOKEN_TTL_MS = 30 * 60 * 1000;
+const SM_EXPLORE_PAGE_SIZE = 32;
+
+interface SmCategory {
+  tid: number;
+  title: string;
+  /** 非 oneTab 分类走搜索的关键词（缺省用 title） */
+  keyword?: string;
+}
+
+/**
+ * 已知分类（58推荐/59最新/60同人/61韩漫）；63/65/69 为 oneTab 分类，
+ * 其标题未能从脚本确认（脚本地址在部署环境不可达），暂以分类 id 标注，
+ * 确认标题后改 title 即可，tid/取数方式不变。
+ */
+const SM_CATEGORIES: SmCategory[] = [
+  { tid: 58, title: '推荐' },
+  { tid: 59, title: '最新' },
+  { tid: 60, title: '同人' },
+  { tid: 61, title: '韩漫' },
+  { tid: 63, title: '分类63' },
+  { tid: 65, title: '分类65' },
+  { tid: 69, title: '分类69' },
+];
+const SM_ONE_TAB_IDS = new Set([58, 63, 65, 69]);
+
+function isSmSource(src: LegadoSource): boolean {
+  return src.native === 'sm-seman';
+}
+
+/** 未成年相关标题/标签过滤：命中即不下发（列表过滤、详情拒绝） */
+const SM_MINOR_HINT =
+  /未成年|幼女|萝莉|蘿莉|正太|小学生|小學生|初中生|未满十八|未滿十八|未满18|未滿18|loli|shota|underage|\bminor\b|\bchild(?:ren)?\b|(?:^|\D)(?:[5-9]|1[0-7])\s*岁/i;
+
+function smIsMinorContent(...texts: (string | undefined)[]): boolean {
+  return texts.some((t) => t && SM_MINOR_HINT.test(t));
+}
+
+type SmRecord = Record<string, unknown>;
+
+function smAsRecord(value: unknown): SmRecord | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as SmRecord)
+    : null;
+}
+
+/** 从记录里按候选字段名取第一个非空字符串（数字转字符串） */
+function smPick(rec: SmRecord, keys: string[]): string {
+  for (const key of keys) {
+    const v = rec[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  }
+  return '';
+}
+
+/** 标签类字段：字符串原样，数组拼「 / 」（元素可为字符串或 {name/title}） */
+function smPickTags(rec: SmRecord, keys: string[]): string {
+  for (const key of keys) {
+    const v = rec[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (Array.isArray(v) && v.length > 0) {
+      const parts = v
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          const r = smAsRecord(item);
+          return r ? smPick(r, ['name', 'title', 'label', 'tag']) : '';
+        })
+        .filter(Boolean);
+      if (parts.length > 0) return parts.join(' / ');
+    }
+  }
+  return '';
+}
+
+/** 信封 data 解码：enc 时 base64 → 反转 → base64 → JSON；否则原样/JSON 字符串 */
+function smDecodeData(data: unknown, enc: unknown): unknown {
+  if (typeof data !== 'string') return data;
+  const text = data.trim();
+  if (!text) return null;
+  if (enc) {
+    const reversed = Buffer.from(text, 'base64').toString('utf8');
+    const jsonText = Buffer.from([...reversed].reverse().join(''), 'base64').toString('utf8');
+    return JSON.parse(jsonText) as unknown;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+/** 在任意层级找 token 字段（autoUser 返回结构未实测，容错查找） */
+function smFindToken(value: unknown, depth = 0): string {
+  if (typeof value === 'string') return value.trim();
+  const rec = smAsRecord(value);
+  if (!rec || depth > 4) return '';
+  for (const [key, v] of Object.entries(rec)) {
+    if (/token/i.test(key) && typeof v === 'string' && v.trim()) return v.trim();
+  }
+  for (const v of Object.values(rec)) {
+    const found = smFindToken(v, depth + 1);
+    if (found) return found;
+  }
+  return '';
+}
+
+let smTokenCache: { token: string; at: number } | null = null;
+let smTokenInflight: Promise<string> | null = null;
+
+async function smRawFetch(
+  path: string,
+  init?: { method?: string; body?: string; token?: string }
+): Promise<unknown> {
+  const url = `${SM_HOST}${path}`;
+  const blocked = await checkUpstreamAllowed(url);
+  if (!blocked.ok) throw new Error(blocked.reason);
+  const res = await fetch(url, {
+    method: init?.method || 'GET',
+    body: init?.body,
+    headers: {
+      'user-agent': UA,
+      accept: 'application/json, text/plain, */*',
+      ...(init?.body ? { 'content-type': 'application/json' } : {}),
+      ...(init?.token ? { token: init.token } : {}),
+    },
+    signal: AbortSignal.timeout(12000),
+    redirect: 'follow',
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`SM涩漫18 上游 HTTP ${res.status}`);
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error('SM涩漫18 上游返回非 JSON');
+  }
+  const rec = smAsRecord(envelope);
+  if (!rec) return envelope;
+  if ('data' in rec) return smDecodeData(rec.data, rec.enc);
+  return rec;
+}
+
+async function smGetToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && smTokenCache && Date.now() - smTokenCache.at < SM_TOKEN_TTL_MS) {
+    return smTokenCache.token;
+  }
+  if (!forceRefresh && smTokenInflight) return smTokenInflight;
+  const task = (async () => {
+    const payload = await smRawFetch('/user/autoUser/null/null/null');
+    const token = smFindToken(payload);
+    if (!token) throw new Error('SM涩漫18 未能获取 token');
+    smTokenCache = { token, at: Date.now() };
+    return token;
+  })().finally(() => {
+    if (smTokenInflight === task) smTokenInflight = null;
+  });
+  smTokenInflight = task;
+  return task;
+}
+
+/** 带 token 调 API；疑似 token 失效（401/403/空数据）时刷新 token 重试一次 */
+async function smApi(
+  path: string,
+  init?: { method?: string; body?: string }
+): Promise<unknown> {
+  const token = await smGetToken();
+  try {
+    const payload = await smRawFetch(path, { ...init, token });
+    if (payload === null || payload === undefined || payload === '') {
+      throw new Error('SM涩漫18 上游返回空数据');
+    }
+    return payload;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (!/HTTP (401|403)|空数据/.test(message)) throw err;
+    const fresh = await smGetToken(true);
+    return smRawFetch(path, { ...init, token: fresh });
+  }
+}
+
+/** 封面/图片地址归一：拆脚本图片代理包装、相对地址补全，再走本站图片代理 */
+function smProxiedImage(raw: string): string | undefined {
+  let url = raw.trim();
+  if (!url) return undefined;
+  if (url.startsWith(SM_IMG_PROXY_PREFIX)) {
+    try {
+      url = decodeURIComponent(url.slice(SM_IMG_PROXY_PREFIX.length));
+    } catch {
+      return undefined;
+    }
+  }
+  if (url.startsWith('//')) url = `https:${url}`;
+  else if (!/^https?:\/\//.test(url)) url = absolutize(url, `${SM_ORIGIN}/`);
+  if (!/^https?:\/\//.test(url)) return undefined;
+  return `/api/comic?action=image&u=${encodeURIComponent(url)}`;
+}
+
+const SM_ID_KEYS = ['id', 'manhuaId', 'manhua_id', 'mid', 'comicId', 'bookId', 'cid'];
+
+/** 上游漫画记录 → NovelBook；无 id/标题或命中未成年过滤时返回 null */
+function smBookFromRecord(rec: SmRecord): NovelBook | null {
+  const id = smPick(rec, SM_ID_KEYS);
+  const name = smPick(rec, ['name', 'title', 'manhuaName', 'bookName', 'comicName']);
+  if (!id || !name) return null;
+  const kind = smPickTags(rec, [
+    'tags', 'tag', 'labels', 'label', 'biaoqian', 'category', 'fenlei', 'kind', 'type',
+  ]);
+  const intro = smPick(rec, ['intro', 'desc', 'description', 'jianjie', 'summary']);
+  if (smIsMinorContent(name, kind)) return null;
+  const chapterCount = smPick(rec, ['zhangjieCount', 'chapterCount', 'zjs', 'totalChapter']);
+  const lastChapter =
+    smPick(rec, ['lastChapter', 'latestChapter', 'newChapter', 'last_zhangjie', 'updateChapter']) ||
+    (chapterCount ? `共 ${chapterCount} 话` : '');
+  return {
+    name,
+    author: smPick(rec, ['author', 'zuozhe', 'writer', 'artist']) || undefined,
+    cover:
+      smProxiedImage(
+        smPick(rec, ['cover', 'coverUrl', 'fengmian', 'fm', 'img', 'image', 'pic', 'picture', 'thumb', 'thumbnail', 'poster'])
+      ) || undefined,
+    intro: intro || undefined,
+    kind: kind || undefined,
+    lastChapter: lastChapter || undefined,
+    wordCount: smPick(rec, ['status', 'state', 'wanjie']) || undefined,
+    bookUrl: `sm://comic/${encodeURIComponent(id)}`,
+  };
+}
+
+/**
+ * 从任意分组结构里展平漫画记录：fengleidata 返回分组 list，
+ * 每组含 list/records 等子数组；记录本身有 id+name 视为漫画。
+ */
+function smCollectBooks(value: unknown, out: NovelBook[], seen: Set<string>, depth = 0): void {
+  if (depth > 5 || out.length >= 500) return;
+  if (Array.isArray(value)) {
+    for (const item of value) smCollectBooks(item, out, seen, depth + 1);
+    return;
+  }
+  const rec = smAsRecord(value);
+  if (!rec) return;
+  // 分组记录同样有 id/name，必须先展开子数组，不能误判为漫画
+  const childKeys = ['list', 'records', 'data', 'books', 'manhua', 'items', 'rows'].filter(
+    (key) => Array.isArray(rec[key]) && (rec[key] as unknown[]).length > 0
+  );
+  if (childKeys.length > 0) {
+    for (const key of childKeys) smCollectBooks(rec[key], out, seen, depth + 1);
+    return;
+  }
+  const book = smBookFromRecord(rec);
+  if (book && !seen.has(book.bookUrl)) {
+    seen.add(book.bookUrl);
+    out.push(book);
+  }
+}
+
+function smBooksFromPayload(payload: unknown): NovelBook[] {
+  const out: NovelBook[] = [];
+  smCollectBooks(payload, out, new Set());
+  return out;
+}
+
+/** 搜索一页：POST searchv2，body {name: base64(utf8 关键词)} */
+async function smSearchPage(
+  keyword: string,
+  pageNo: number
+): Promise<{ list: NovelBook[]; pages: number }> {
+  const payload = await smApi(`/manhua/searchv2/${pageNo}/20/hjm.ojbk`, {
+    method: 'POST',
+    body: JSON.stringify({ name: Buffer.from(keyword, 'utf8').toString('base64') }),
+  });
+  const rec = smAsRecord(payload);
+  const pagesRaw = rec ? smPick(rec, ['pages', 'totalPages', 'pageCount', 'totalPage']) : '';
+  const pages = Number.parseInt(pagesRaw, 10);
+  return {
+    list: smBooksFromPayload(payload),
+    pages: Number.isFinite(pages) && pages > 0 ? pages : pageNo,
+  };
+}
+
+// oneTab 分类展平结果缓存（分页不重复拉上游）
+const smOneTabCache = new Map<number, { at: number; list: NovelBook[] }>();
+
+async function smExplore(sp: URLSearchParams) {
+  const pageNo = Math.min(50, Math.max(1, Number(sp.get('page')) || 1));
+  const catParam = Number(sp.get('cat'));
+  const cat =
+    Number.isInteger(catParam) && catParam >= 0 && catParam < SM_CATEGORIES.length
+      ? catParam
+      : 0;
+  const category = SM_CATEGORIES[cat];
+  const categories = SM_CATEGORIES.map((c) => ({ title: c.title }));
+  if (SM_ONE_TAB_IDS.has(category.tid)) {
+    const hit = smOneTabCache.get(category.tid);
+    let all: NovelBook[];
+    if (hit && Date.now() - hit.at < COLLECTION_TTL_MS) {
+      all = hit.list;
+    } else {
+      const payload = await smApi(`/manhua/fengleidata/${category.tid}/hjm.ojbk`);
+      all = smBooksFromPayload(payload);
+      smOneTabCache.set(category.tid, { at: Date.now(), list: all });
+    }
+    const start = (pageNo - 1) * SM_EXPLORE_PAGE_SIZE;
+    const list = all.slice(start, start + SM_EXPLORE_PAGE_SIZE);
+    return NextResponse.json({
+      categories, list, cat, page: pageNo, hasMore: start + list.length < all.length,
+    });
+  }
+  const { list, pages } = await smSearchPage(category.keyword || category.title, pageNo);
+  return NextResponse.json({
+    categories, list, cat, page: pageNo, hasMore: pageNo < pages,
+  });
+}
+
+async function smSearch(sp: URLSearchParams) {
+  const q = (sp.get('q') || '').trim().slice(0, 100);
+  if (!q) return jsonError('缺少搜索关键词 q', 400);
+  const first = await smSearchPage(q, 1);
+  const list = [...first.list];
+  // 补拉至多 2 页凑满网格（每页 20 条），与 Legado 搜索上限对齐
+  const extraPages = Math.min(first.pages, 3);
+  if (extraPages > 1) {
+    const seen = new Set(list.map((b) => b.bookUrl));
+    const rest = await Promise.all(
+      Array.from({ length: extraPages - 1 }, (_, i) => smSearchPage(q, i + 2).catch(() => null))
+    );
+    for (const page of rest) {
+      if (!page) continue;
+      for (const book of page.list) {
+        if (!seen.has(book.bookUrl)) {
+          seen.add(book.bookUrl);
+          list.push(book);
+        }
+      }
+    }
+  }
+  return NextResponse.json({ list: list.slice(0, 60) });
+}
+
+/** 从 sm://comic/{id} 等伪地址（或裸 id）里取 id */
+function smParseId(value: string): string {
+  const text = value.trim();
+  const m = /^sm:\/\/(?:comic|toc|chapter)\/(.+)$/.exec(text);
+  if (m) {
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  }
+  return /^[\w-]+$/.test(text) ? text : '';
+}
+
+interface SmDetail {
+  book: NovelBook;
+  chapters: NovelChapter[];
+}
+
+const smDetailCache = new Map<string, { at: number; detail: SmDetail }>();
+
+async function smLoadDetail(id: string): Promise<SmDetail> {
+  const hit = smDetailCache.get(id);
+  if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.detail;
+  const payload = await smApi(`/manhua/datav2/1/${encodeURIComponent(id)}/hjm.ojbk`);
+  const rec = smAsRecord(payload) || {};
+  const manhua = smAsRecord(rec.manhua) || smAsRecord(rec.info) || rec;
+  const book = smBookFromRecord({ ...manhua, id: smPick(manhua, SM_ID_KEYS) || id });
+  if (!book) throw new Error('该漫画已被过滤或详情为空');
+  const rawChapters =
+    (Array.isArray(rec.zhangjie) && rec.zhangjie) ||
+    (Array.isArray(rec.chapters) && rec.chapters) ||
+    (Array.isArray(manhua.zhangjie) && manhua.zhangjie) ||
+    [];
+  const chapters: (NovelChapter & { sort: number })[] = [];
+  const seen = new Set<string>();
+  rawChapters.forEach((item: unknown, index: number) => {
+    const r = smAsRecord(item);
+    if (!r) return;
+    const epId = smPick(r, ['id', 'zhangjieId', 'chapterId', 'zid', 'epId']);
+    const name =
+      smPick(r, ['name', 'title', 'zhangjieName', 'chapterName']) || `第 ${index + 1} 话`;
+    if (!epId || seen.has(epId)) return;
+    seen.add(epId);
+    const sortRaw = Number(smPick(r, ['sort', 'px', 'order', 'xuhao', 'index']));
+    chapters.push({
+      name,
+      url: `sm://chapter/${encodeURIComponent(epId)}`,
+      sort: Number.isFinite(sortRaw) ? sortRaw : index,
+    });
+  });
+  // 有明确排序字段时按其升序；否则保持上游顺序
+  if (chapters.some((c, i) => c.sort !== i)) chapters.sort((a, b) => a.sort - b.sort);
+  const detail: SmDetail = {
+    book,
+    chapters: chapters.slice(0, MAX_CHAPTERS).map(({ name, url }) => ({ name, url })),
+  };
+  smDetailCache.set(id, { at: Date.now(), detail });
+  return detail;
+}
+
+async function smInfo(sp: URLSearchParams) {
+  const id = smParseId(sp.get('bookUrl') || '');
+  if (!id) return jsonError('无效的漫画地址', 400);
+  const { book } = await smLoadDetail(id);
+  if (!book.name) book.name = (sp.get('name') || '').trim();
+  return NextResponse.json({ book, tocUrl: `sm://toc/${encodeURIComponent(id)}` });
+}
+
+async function smToc(sp: URLSearchParams) {
+  const id = smParseId(sp.get('tocUrl') || '');
+  if (!id) return jsonError('无效的目录地址', 400);
+  const { chapters } = await smLoadDetail(id);
+  return NextResponse.json({ list: chapters });
+}
+
+/** 章节图片地址提取：imgurl 逗号分隔（容错 images 数组等形状） */
+function smExtractImageUrls(payload: unknown): string[] {
+  const rec = smAsRecord(payload);
+  const candidates: unknown[] = rec
+    ? [rec.imgurl, rec.imgUrl, rec.images, rec.imgs, rec.picurl, rec.data]
+    : [payload];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const urls = candidate
+        .split(',')
+        .map((u) => u.trim())
+        .filter(Boolean);
+      if (urls.length > 0) return urls;
+    }
+    if (Array.isArray(candidate) && candidate.length > 0) {
+      const urls = candidate
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          const r = smAsRecord(item);
+          return r ? smPick(r, ['url', 'imgurl', 'src', 'pic']) : '';
+        })
+        .filter(Boolean);
+      if (urls.length > 0) return urls;
+    }
+    const nested = smAsRecord(candidate);
+    if (nested) {
+      const urls = smExtractImageUrls(nested);
+      if (urls.length > 0) return urls;
+    }
+  }
+  return [];
+}
+
+async function smContent(sp: URLSearchParams) {
+  const epId = smParseId(sp.get('chapterUrl') || '');
+  if (!epId) return jsonError('无效的章节地址', 400);
+  const payload = await smApi(`/manhua/data/zjv2/${encodeURIComponent(epId)}/hjm.ojbk`);
+  const images = smExtractImageUrls(payload)
+    .map((u) => smProxiedImage(u))
+    .filter((u): u is string => Boolean(u))
+    .slice(0, 300);
+  return NextResponse.json({ images });
+}
+
+/** 图片魔数嗅探：返回 content-type，无法识别返回空串 */
+function smSniffImageType(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70
+  ) {
+    return 'image/avif';
+  }
+  return '';
+}
+
+/**
+ * 本站图片代理：代抓上游图片，非图片魔数时按 key XOR 解密前 100 字节。
+ * 仅 http(s) 且过 SSRF 校验；token 只发给 API 同域，不外泄给图片 CDN。
+ */
+async function handleSmImage(sp: URLSearchParams) {
+  const target = (sp.get('u') || '').trim();
+  if (!/^https?:\/\//.test(target)) return jsonError('无效的图片地址', 400);
+  const blocked = await checkUpstreamAllowed(target);
+  if (!blocked.ok) return jsonError(blocked.reason, 400);
+  const headers: Record<string, string> = {
+    'user-agent': UA,
+    accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*',
+    referer: `${SM_ORIGIN}/`,
+  };
+  try {
+    if (new URL(target).hostname.endsWith('bahfn.cn')) {
+      headers.token = await smGetToken().catch(() => '');
+      if (!headers.token) delete headers.token;
+    }
+  } catch {
+    return jsonError('无效的图片地址', 400);
+  }
+  const res = await fetch(target, {
+    headers,
+    signal: AbortSignal.timeout(15000),
+    redirect: 'follow',
+  });
+  if (!res.ok) return jsonError(`图片上游 HTTP ${res.status}`, 502);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.length === 0) return jsonError('图片上游返回空内容', 502);
+  if (buf.length > 25 * 1024 * 1024) return jsonError('图片过大', 502);
+  if (!smSniffImageType(buf)) {
+    const key = new TextEncoder().encode(SM_XOR_KEY);
+    const limit = Math.min(100, buf.length);
+    for (let i = 0; i < limit; i++) buf[i] ^= key[i % key.length];
+  }
+  const contentType =
+    smSniffImageType(buf) ||
+    (res.headers.get('content-type') || '').split(';')[0].trim() ||
+    'application/octet-stream';
+  return new NextResponse(buf as unknown as BodyInit, {
+    headers: {
+      'content-type': contentType,
+      'cache-control': 'private, max-age=86400',
+    },
+  });
 }
 
 /** 漫画源自定义 header（JSON 字符串）解析，非法时忽略 */
@@ -392,6 +976,7 @@ const HOT_KEYWORDS = ['漫画', '热血', '恋爱', '冒险'];
 async function handleExplore(sp: URLSearchParams) {
   const src = await resolveSource(sp.get('collection') || '', sp.get('source') || '');
   if (!src) return jsonError('无效的漫画源', 400);
+  if (isSmSource(src)) return smExplore(sp);
   const pageNo = Math.min(50, Math.max(1, Number(sp.get('page')) || 1));
   const categories = parseExploreCategories(src);
   const catParam = Number(sp.get('cat'));
@@ -452,6 +1037,7 @@ async function handleSearch(sp: URLSearchParams) {
   if (!q) return jsonError('缺少搜索关键词 q', 400);
   const src = await resolveSource(sp.get('collection') || '', sp.get('source') || '');
   if (!src) return jsonError('无效的漫画源', 400);
+  if (isSmSource(src)) return smSearch(sp);
   const req = buildSearchRequest(src, q);
   if (!req.url) return jsonError('漫画源搜索地址无效', 400);
   const page = await fetchPage(req.url, src, req);
@@ -467,6 +1053,7 @@ async function handleSearch(sp: URLSearchParams) {
 async function handleInfo(sp: URLSearchParams) {
   const src = await resolveSource(sp.get('collection') || '', sp.get('source') || '');
   if (!src) return jsonError('无效的漫画源', 400);
+  if (isSmSource(src)) return smInfo(sp);
   const bookUrl = (sp.get('bookUrl') || '').trim();
   if (!/^https?:\/\//.test(bookUrl)) return jsonError('无效的漫画地址', 400);
   const page = await fetchPage(bookUrl, src);
@@ -483,6 +1070,7 @@ async function handleInfo(sp: URLSearchParams) {
 async function handleToc(sp: URLSearchParams) {
   const src = await resolveSource(sp.get('collection') || '', sp.get('source') || '');
   if (!src) return jsonError('无效的漫画源', 400);
+  if (isSmSource(src)) return smToc(sp);
   let tocUrl = (sp.get('tocUrl') || '').trim();
   if (!/^https?:\/\//.test(tocUrl)) return jsonError('无效的目录地址', 400);
   const rules = src.ruleToc || {};
@@ -535,6 +1123,7 @@ function extractImages(raw: string, pageText: string, baseUrl: string): string[]
 async function handleContent(sp: URLSearchParams) {
   const src = await resolveSource(sp.get('collection') || '', sp.get('source') || '');
   if (!src) return jsonError('无效的漫画源', 400);
+  if (isSmSource(src)) return smContent(sp);
   const chapterUrl = (sp.get('chapterUrl') || '').trim();
   if (!/^https?:\/\//.test(chapterUrl)) return jsonError('无效的章节地址', 400);
   const rules = src.ruleContent || {};
@@ -582,8 +1171,10 @@ async function handleGet(req: Request) {
         return await handleToc(sp);
       case 'content':
         return await handleContent(sp);
+      case 'image':
+        return await handleSmImage(sp);
       default:
-        return jsonError('无效的 action（sources/explore/search/info/toc/content）', 400);
+        return jsonError('无效的 action（sources/explore/search/info/toc/content/image）', 400);
     }
   } catch (err) {
     return jsonError(err instanceof Error ? err.message : '漫画请求失败', 502);

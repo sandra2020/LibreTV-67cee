@@ -201,7 +201,7 @@ export default function ComicPage() {
 
   const openToc = useCallback(
     async (book: NovelBook, tocUrl: string) => {
-      const src = resultsSource ?? source;
+      const src = (searched ? resultsSource : exploreSource) ?? resultsSource ?? source;
       if (!src) return;
       setBusy('toc');
       try {
@@ -217,12 +217,12 @@ export default function ComicPage() {
         setBusy('');
       }
     },
-    [resultsSource, source, toast]
+    [searched, resultsSource, exploreSource, source, toast]
   );
 
   const openChapter = useCallback(
     async (book: NovelBook, chapters: NovelChapter[], index: number) => {
-      const src = resultsSource ?? source;
+      const src = (searched ? resultsSource : exploreSource) ?? resultsSource ?? source;
       const chapter = chapters[index];
       if (!src || !chapter) return;
       setBusy('content');
@@ -243,7 +243,7 @@ export default function ComicPage() {
         setBusy('');
       }
     },
-    [resultsSource, source, toast]
+    [searched, resultsSource, exploreSource, source, toast]
   );
 
   return (
@@ -511,7 +511,7 @@ export default function ComicPage() {
   );
 }
 
-/** 章节图片：代理优先，失败回退直连（SmartImage 内部处理） */
+/** 章节图片：代理优先，失败回退直连（SmartImage 内部处理）；本站代理图直出 */
 function ComicImage({ src, index }: { src: string; index: number }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -521,6 +521,19 @@ function ComicImage({ src, index }: { src: string; index: number }) {
       <div className="bg-chip text-faint text-xs text-center py-10 mb-1">
         第 {index + 1} 页加载失败
       </div>
+    );
+  }
+  // 原生源图片已是本站 /api/comic?action=image 代理（含 XOR 解密），不再二次代理
+  if (src.startsWith('/api/comic?')) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={src}
+        alt={`第 ${index + 1} 页`}
+        loading="lazy"
+        className="w-full h-auto block mb-1"
+        onError={() => setFailed(true)}
+      />
     );
   }
   return (
@@ -570,6 +583,17 @@ function BookCard({ book, onClick }: { book: NovelBook; onClick: () => void }) {
     >
       <div className="relative aspect-[2/3] bg-chip">
         {book.cover && !imgFailed ? (
+          book.cover.startsWith('/api/comic?') ? (
+            // 原生源封面已走本站代理（含 XOR 解密），直出不二次代理
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={book.cover}
+              alt={book.name}
+              loading="lazy"
+              className="w-full h-full object-cover"
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
           <SmartImage
             url={book.cover}
             mode={imageProxyMode === 'custom' && customImageProxy ? 'custom' : 'proxy'}
@@ -578,6 +602,7 @@ function BookCard({ book, onClick }: { book: NovelBook; onClick: () => void }) {
             className="w-full h-full object-cover"
             onExhausted={() => setImgFailed(true)}
           />
+          )
         ) : (
           <div className="w-full h-full flex items-center justify-center p-2">
             <span className="text-xs text-faint text-center break-words">{book.name}</span>

@@ -12,7 +12,7 @@ const FALLBACK_COMIC_COLLECTIONS: BookCollectionConfig[] = [
   {
     key: 'envcomic_0',
     name: '内置漫画源',
-    // 服务端内置规则（包子漫画 + 肉漫天堂 18+），见 comic-route 的 BUILTIN_SOURCES
+    // 服务端内置源（SM涩漫18 原生 18+ 默认 + 包子漫画 + 肉漫天堂 18+），见 comic-route 的 BUILTIN_SOURCES
     url: 'builtin:comic',
   },
   {
