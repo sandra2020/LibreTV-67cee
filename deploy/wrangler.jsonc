@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "libretv-v2-preview",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": ".open-next/assets"
+  },
+  "vars": {
+    "SOURCES_SUBSCRIPTION_URL": "https://sandrazlwp.pages.dev/raw/Libretv/sandrass-sources.json",
+    "DEFAULT_SOURCES": "[{\"name\": \"极速资源\", \"url\": \"https://www.jisuzy.com/api.php/provide/vod\"}, {\"name\": \"如意资源\", \"url\": \"https://cj.rycjapi.com/api.php/provide/vod\"}]",
+    "SEARCH_MAX_PAGES": "1"
+  }
+}
