@@ -261,10 +261,7 @@ export default function MusicPage() {
     <div className="min-h-screen flex flex-col">
       <Header />
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 pb-56">
-        <h1 className="text-xl font-bold text-content mb-1">音乐</h1>
-        <p className="text-sm text-muted mb-4">
-          推荐榜单点播，或搜索歌曲。音乐源可在设置 → 源管理 → 音乐源增删。
-        </p>
+        <h1 className="text-xl font-bold text-content mb-4">音乐</h1>
 
         <form
           className="flex flex-wrap gap-2 mb-4"

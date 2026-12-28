@@ -273,10 +273,7 @@ export default function NovelPage() {
     <div className="min-h-screen flex flex-col">
       <Header />
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
-        <h1 className="text-xl font-bold text-content mb-1">小说</h1>
-        <p className="text-sm text-muted mb-4">
-          按书源分类浏览或搜索书名，点开看详情、目录与正文。书源合集可在设置 → 源管理 → 书源增删。
-        </p>
+        <h1 className="text-xl font-bold text-content mb-4">小说</h1>
 
         <form
           className="flex flex-wrap gap-2 mb-4"
