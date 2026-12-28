@@ -80,16 +80,37 @@ export async function fetchArtClasses(artBase: string): Promise<CmsClass[] | nul
   return classes;
 }
 
+/**
+ * 部分图床 HTTPS 源站已失效（521），HTTP 却正常（如森林 tu.fhpicpic.com，
+ * 实测 https 521 / http 200 image/jpeg）。这类域名降级为 http 再走本站代理，
+ * 否则阅读弹窗与封面全裂。新增失效域名往集合里加即可。
+ */
+const HTTPS_BROKEN_IMAGE_HOSTS = new Set(['tu.fhpicpic.com']);
+
+export function fixArtImageUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'https:' && HTTPS_BROKEN_IMAGE_HOSTS.has(u.hostname.toLowerCase())) {
+      u.protocol = 'http:';
+      return u.toString();
+    }
+  } catch {
+    /* 非完整 URL 原样返回 */
+  }
+  return url;
+}
+
 function firstImgSrc(html: string): string | undefined {
   const m = html.match(/<img[^>]+(?:data-src|src)\s*=\s*["']([^"']+)["']/i);
   return m?.[1];
 }
 
 function artRowToItem(row: Record<string, unknown>, source: SourceConfig): SearchResultItem {
-  const pic =
+  const rawPic =
     (typeof row.art_pic === 'string' && row.art_pic) ||
     (typeof row.art_content === 'string' ? firstImgSrc(row.art_content) : undefined) ||
     undefined;
+  const pic = rawPic ? fixArtImageUrl(rawPic) : undefined;
   return {
     sourceKey: source.key,
     sourceName: source.name,
@@ -232,6 +253,7 @@ export function sanitizeArtHtml(html: string, artBase: string): string {
     if (src.startsWith('//')) src = `https:${src}`;
     else if (src.startsWith('/') && origin) src = `${origin}${src}`;
     if (!/^https?:\/\//i.test(src)) return '';
+    src = fixArtImageUrl(src);
     const alt = pick('alt').replace(/"/g, '&quot;');
     return `<img src="/api/proxy/${encodeURIComponent(src)}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer" />`;
   });

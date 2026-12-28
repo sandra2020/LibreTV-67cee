@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { artBaseOf, fetchCmsJson, sanitizeArtHtml } from '@/lib/art-lib';
+import { artBaseOf, fetchCmsJson, fixArtImageUrl, sanitizeArtHtml } from '@/lib/art-lib';
 import { getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { ArtDetailResponse, SourceConfig } from '@/lib/types';
@@ -50,7 +50,8 @@ async function handlePost(req: Request) {
     if (!row) {
       return NextResponse.json({ error: '该源未提供图文内容' }, { status: 502 });
     }
-    const pic = typeof row.art_pic === 'string' && row.art_pic ? row.art_pic : undefined;
+    const pic =
+      typeof row.art_pic === 'string' && row.art_pic ? fixArtImageUrl(row.art_pic) : undefined;
     let html = sanitizeArtHtml(String(row.art_content ?? ''), artBase);
     if (!html.trim() && pic) {
       html = `<img src="/api/proxy/${encodeURIComponent(pic)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`;
