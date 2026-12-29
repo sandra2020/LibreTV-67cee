@@ -83,13 +83,13 @@ const BUILTIN_COLLECTION = 'builtin:comic';
 /**
  * 内置漫画源：SM涩漫18 原生源（18+，排首位——黄色过滤关闭时为默认源，
  * 开启时隐藏）+ 包子漫画镜像站 + 肉漫天堂（成人，黄色过滤隐藏）。
- * 注：SM涩漫18 的 API 主机在部署环境直连曾返回 404（nginx），
- * 可能为地区/出口限制或主机失效；实现按其脚本规则，未实测通。
+ * 注：脚本写的 smmm 子域已全站 404，同后端 coff 子域实测全链路可用
+ * （分类/搜索/详情/章节/图片），路径以后缀调整版为准。
  */
 const BUILTIN_SOURCES: LegadoSource[] = [
   {
     bookSourceName: 'SM涩漫18',
-    bookSourceUrl: 'https://smmm.bahfn.cn/jbapi',
+    bookSourceUrl: 'https://coff.bahfn.cn/jbapi',
     bookSourceGroup: '漫画',
     bookSourceType: 2,
     adult: true,
@@ -236,19 +236,20 @@ async function resolveSource(
 
 /* ================= SM涩漫18 原生源（服务端实现，与 Legado 并列） =================
  * 规则来自其 Venera ComicSource 脚本的只读分析（脚本不运行）：
- * - API host https://smmm.bahfn.cn/jbapi；先 GET /user/autoUser/null/null/null
+ * - API host https://coff.bahfn.cn/jbapi（脚本写的 smmm 子域已 404，
+ *   同后端 coff 子域实测可用；路径后缀与脚本不同，见下）；先 GET /user/autoUser/null/null/null
  *   拿 token，后续请求头 token。
  * - 响应信封 {code, enc, data}；enc 时 data 解码 =
  *   base64 解码 → 字符串反转 → base64 解码 → JSON。
  * - 分类：58推荐/59最新/60同人/61AI/62韩漫/63主题/64国漫/65本子/66全彩/
  *   67中文/68C107/69CM/70 3D/71CG/72PIXIV/73COS/74无修正/75连载中/76非H/
  *   77女性向/78單本/79短篇/80yoai；oneTabIds(58/63/65/69) 走
- *   GET /manhua/fengleidata/{tid}/hjm.ojbk 分组 list 展平分页，
+ *   GET /manhua/fengleidata/{tid}（带 /hjm.ojbk 后缀会被 403） 分组 list 展平分页，
  *   其余分类走搜索关键词。
- * - 搜索 POST /manhua/searchv2/{page}/20/hjm.ojbk，
+ * - 搜索 POST /manhua/searchv2/{page}/20/ojbk（末段通配，hjm.ojbk 被 403），
  *   body {name: base64(utf8 关键词)}，返回 records/pages。
- * - 详情 GET /manhua/datav2/1/{id}/hjm.ojbk 返回 manhua + zhangjie 章节。
- * - 章节 GET /manhua/data/zjv2/{epId}/hjm.ojbk 返回 imgurl 逗号分隔图片。
+ * - 详情 GET /manhua/data/{id} 返回 manhua + zhangjie 章节。
+ * - 章节 GET /manhua/data/zj/{epId} 返回 imgurl 逗号分隔图片。
  * - 图片可能 XOR 加密前 100 字节（key=2019ysapp7527，非图片魔数时），
  *   封面原经脚本的图片代理；本站统一走 action=image 代抓 + XOR 解密。
  * - 保留脚本的未成年相关标题/标签过滤（命中条目不下发）。
@@ -256,10 +257,12 @@ async function resolveSource(
  * 与 Legado 的真实 URL 并列，互不影响。
  */
 
-const SM_HOST = 'https://smmm.bahfn.cn/jbapi';
-const SM_ORIGIN = 'https://smmm.bahfn.cn';
+const SM_HOST = 'https://coff.bahfn.cn/jbapi';
+const SM_ORIGIN = 'https://coff.bahfn.cn';
 const SM_IMG_PROXY_PREFIX = 'http://23.238.54.221/sm/img?u=';
 const SM_XOR_KEY = '2019ysapp7527';
+const SM_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const SM_TOKEN_TTL_MS = 30 * 60 * 1000;
 const SM_EXPLORE_PAGE_SIZE = 32;
 
@@ -397,8 +400,9 @@ async function smRawFetch(
     method: init?.method || 'GET',
     body: init?.body,
     headers: {
-      'user-agent': UA,
+      'user-agent': SM_UA,
       accept: 'application/json, text/plain, */*',
+      'accept-language': 'zh-CN,zh;q=0.9',
       ...(init?.body ? { 'content-type': 'application/json' } : {}),
       ...(init?.token ? { token: init.token } : {}),
     },
@@ -543,7 +547,7 @@ async function smSearchPage(
   keyword: string,
   pageNo: number
 ): Promise<{ list: NovelBook[]; pages: number }> {
-  const payload = await smApi(`/manhua/searchv2/${pageNo}/20/hjm.ojbk`, {
+  const payload = await smApi(`/manhua/searchv2/${pageNo}/20/ojbk`, {
     method: 'POST',
     body: JSON.stringify({ name: Buffer.from(keyword, 'utf8').toString('base64') }),
   });
@@ -574,7 +578,7 @@ async function smExplore(sp: URLSearchParams) {
     if (hit && Date.now() - hit.at < COLLECTION_TTL_MS) {
       all = hit.list;
     } else {
-      const payload = await smApi(`/manhua/fengleidata/${category.tid}/hjm.ojbk`);
+      const payload = await smApi(`/manhua/fengleidata/${category.tid}`);
       all = smBooksFromPayload(payload);
       smOneTabCache.set(category.tid, { at: Date.now(), list: all });
     }
@@ -639,7 +643,7 @@ const smDetailCache = new Map<string, { at: number; detail: SmDetail }>();
 async function smLoadDetail(id: string): Promise<SmDetail> {
   const hit = smDetailCache.get(id);
   if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.detail;
-  const payload = await smApi(`/manhua/datav2/1/${encodeURIComponent(id)}/hjm.ojbk`);
+  const payload = await smApi(`/manhua/data/${encodeURIComponent(id)}`);
   const rec = smAsRecord(payload) || {};
   const manhua = smAsRecord(rec.manhua) || smAsRecord(rec.info) || rec;
   const book = smBookFromRecord({ ...manhua, id: smPick(manhua, SM_ID_KEYS) || id });
@@ -727,7 +731,7 @@ function smExtractImageUrls(payload: unknown): string[] {
 async function smContent(sp: URLSearchParams) {
   const epId = smParseId(sp.get('chapterUrl') || '');
   if (!epId) return jsonError('无效的章节地址', 400);
-  const payload = await smApi(`/manhua/data/zjv2/${encodeURIComponent(epId)}/hjm.ojbk`);
+  const payload = await smApi(`/manhua/data/zj/${encodeURIComponent(epId)}`);
   const images = smExtractImageUrls(payload)
     .map((u) => smProxiedImage(u))
     .filter((u): u is string => Boolean(u))
