@@ -339,7 +339,24 @@ function smPick(rec: SmRecord, keys: string[]): string {
 function smPickTags(rec: SmRecord, keys: string[]): string {
   for (const key of keys) {
     const v = rec[key];
-    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'string' && v.trim()) {
+      const text = v.trim();
+      // marks 等字段是 JSON 数组字符串：'["中文","韩漫"]'
+      if (text.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (Array.isArray(parsed)) {
+            const parts = parsed
+              .map((item) => (typeof item === 'string' ? item.trim() : ''))
+              .filter(Boolean);
+            if (parts.length > 0) return parts.join(' / ');
+          }
+        } catch {
+          // 非 JSON 数组字符串，原样返回
+        }
+      }
+      return text;
+    }
     if (Array.isArray(v) && v.length > 0) {
       const parts = v
         .map((item) => {
@@ -486,11 +503,13 @@ function smBookFromRecord(rec: SmRecord): NovelBook | null {
   const name = smPick(rec, ['name', 'title', 'manhuaName', 'bookName', 'comicName']);
   if (!id || !name) return null;
   const kind = smPickTags(rec, [
-    'tags', 'tag', 'labels', 'label', 'biaoqian', 'category', 'fenlei', 'kind', 'type',
+    'marks', 'tags', 'tag', 'labels', 'label', 'biaoqian', 'category', 'fenlei', 'kind', 'type',
   ]);
-  const intro = smPick(rec, ['intro', 'desc', 'description', 'jianjie', 'summary']);
+  const intro = smPick(rec, ['miaoshu', 'intro', 'desc', 'description', 'jianjie', 'summary']);
   if (smIsMinorContent(name, kind)) return null;
-  const chapterCount = smPick(rec, ['zhangjieCount', 'chapterCount', 'zjs', 'totalChapter']);
+  const chapterCount = smPick(rec, [
+    'zhangjieNum', 'zhangjieCount', 'chapterCount', 'zjs', 'totalChapter',
+  ]);
   const lastChapter =
     smPick(rec, ['lastChapter', 'latestChapter', 'newChapter', 'last_zhangjie', 'updateChapter']) ||
     (chapterCount ? `共 ${chapterCount} 话` : '');
@@ -499,7 +518,10 @@ function smBookFromRecord(rec: SmRecord): NovelBook | null {
     author: smPick(rec, ['author', 'zuozhe', 'writer', 'artist']) || undefined,
     cover:
       smProxiedImage(
-        smPick(rec, ['cover', 'coverUrl', 'fengmian', 'fm', 'img', 'image', 'pic', 'picture', 'thumb', 'thumbnail', 'poster'])
+        smPick(rec, [
+          'imgurl', 'imgUrl', 'cover', 'coverUrl', 'fengmian', 'fm', 'img', 'image', 'pic',
+          'picture', 'thumb', 'thumbnail', 'poster',
+        ])
       ) || undefined,
     intro: intro || undefined,
     kind: kind || undefined,
