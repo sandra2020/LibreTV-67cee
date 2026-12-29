@@ -81,7 +81,12 @@ async function loadCollection(url: string): Promise<LegadoSource[]> {
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`书源合集拉取 HTTP ${res.status}`);
-    const data: unknown = await res.json();
+    // 超大合集（如 21MB/3907 源）会撑爆 Worker 内存并拖垮全部源，提前拒绝并隔离
+    const declared = Number(res.headers.get('content-length') || 0);
+    if (declared > 3_000_000) throw new Error('书源合集过大（>3MB），请改用精选合集');
+    const text = await res.text();
+    if (text.length > 3_000_000) throw new Error('书源合集过大（>3MB），请改用精选合集');
+    const data: unknown = JSON.parse(text);
     if (!Array.isArray(data)) throw new Error('书源合集不是 JSON 数组');
     const sources = data.filter(
       (s): s is LegadoSource =>
