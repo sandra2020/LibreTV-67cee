@@ -78,22 +78,50 @@ async function loadCollection(url: string): Promise<LegadoSource[]> {
     if (!blocked.ok) throw new Error(blocked.reason);
     const res = await fetch(url, {
       headers: { 'user-agent': UA, accept: 'application/json, text/plain, */*' },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(25000),
     });
     if (!res.ok) throw new Error(`书源合集拉取 HTTP ${res.status}`);
-    // 超大合集（如 21MB/3907 源）会撑爆 Worker 内存并拖垮全部源，提前拒绝并隔离
     const declared = Number(res.headers.get('content-length') || 0);
-    if (declared > 3_000_000) throw new Error('书源合集过大（>3MB），请改用精选合集');
+    if (declared > 25_000_000) throw new Error('书源合集过大（>25MB）');
     const text = await res.text();
-    if (text.length > 3_000_000) throw new Error('书源合集过大（>3MB），请改用精选合集');
+    if (text.length > 25_000_000) throw new Error('书源合集过大（>25MB）');
     const data: unknown = JSON.parse(text);
     if (!Array.isArray(data)) throw new Error('书源合集不是 JSON 数组');
-    const sources = data.filter(
+    let sources = data.filter(
       (s): s is LegadoSource =>
         typeof s === 'object' && s !== null &&
         typeof (s as LegadoSource).bookSourceName === 'string' &&
-        typeof (s as LegadoSource).searchUrl === 'string'
+        typeof (s as LegadoSource).searchUrl === 'string' &&
+        (s as LegadoSource).enabled !== false
     );
+    // 大合集（如 aoaostar 全量 3907 源/21MB）：只保留本站规则引擎能跑的无 JS 源，
+    // 裁剪无用字段（exploreUrl 可占一半体积）并按名去重，避免撑爆 Worker/拖垮全部源
+    if (sources.length > 200) {
+      const seen = new Set<string>();
+      sources = sources
+        .filter((src) => {
+          const core = JSON.stringify([src.searchUrl, src.ruleSearch, src.ruleBookInfo, src.ruleToc, src.ruleContent]);
+          if (core.includes('@js:') || core.includes('<js>')) return false;
+          if (core.replace(/\{\{(key|page)\}\}/g, '').includes('{{')) return false;
+          if (seen.has(src.bookSourceName)) return false;
+          seen.add(src.bookSourceName);
+          return true;
+        })
+        .map((src) => ({
+          bookSourceName: src.bookSourceName,
+          bookSourceUrl: src.bookSourceUrl,
+          bookSourceGroup: src.bookSourceGroup,
+          searchUrl: src.searchUrl,
+          exploreUrl: typeof src.exploreUrl === 'string' && src.exploreUrl.length <= 2000 ? src.exploreUrl : undefined,
+          header: src.header,
+          ruleSearch: src.ruleSearch,
+          ruleExplore: src.ruleExplore,
+          ruleBookInfo: src.ruleBookInfo,
+          ruleToc: src.ruleToc,
+          ruleContent: src.ruleContent,
+          adult: src.adult,
+        }));
+    }
     if (sources.length === 0) throw new Error('书源合集里没有可用书源');
     collectionCache.set(url, { at: Date.now(), sources });
     return sources;
