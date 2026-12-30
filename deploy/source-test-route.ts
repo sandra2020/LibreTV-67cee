@@ -36,17 +36,37 @@ export async function POST(req: Request) {
 
   const start = Date.now();
   try {
-    const res = await fetchUpstream(`${url}?ac=list&pg=1`, {
-      timeoutMs: 6000,
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36', Accept: 'application/json' },
-    });
-    const ms = Date.now() - start;
-    if (!res.ok) {
-      return NextResponse.json({ ok: false, ms, error: `HTTP ${res.status}` });
+    // 探活走列表接口（不用搜索：Hlzy/奥斯卡等源禁用搜索，wd=test 会误判为坏源）。
+    // ac=list 失败再试 ac=videolist，单次超时放宽到 10s：慢源/Workers 出口抖动不误报。
+    let lastError = '';
+    for (const ac of ['list', 'videolist']) {
+      try {
+        const res = await fetchUpstream(`${url}?ac=${ac}&pg=1`, {
+          timeoutMs: 10000,
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36', Accept: 'application/json' },
+        });
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`;
+          continue;
+        }
+        const text = await res.text();
+        if (!text.trimStart().startsWith('{')) {
+          lastError = '接口返回非 JSON';
+          continue;
+        }
+        const data = parseCmsJson(text);
+        const list = parseSearchList(data, { key: 'test', name: 'test', url });
+        return NextResponse.json({ ok: true, ms: Date.now() - start, count: list.length });
+      } catch (err) {
+        lastError =
+          err instanceof Error
+            ? err.name === 'TimeoutError' || err.name === 'AbortError'
+              ? '超时'
+              : err.message
+            : '请求失败';
+      }
     }
-    const data = parseCmsJson(await res.text());
-    const list = parseSearchList(data, { key: 'test', name: 'test', url });
-    return NextResponse.json({ ok: true, ms, count: list.length });
+    return NextResponse.json({ ok: false, ms: Date.now() - start, error: lastError || '请求失败' });
   } catch (err) {
     return NextResponse.json({
       ok: false,

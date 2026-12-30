@@ -73,6 +73,12 @@ export interface SourceSearchOutcome {
   timedOut?: boolean;
   /** 该源搜索总耗时（ms），用于健康徽章 */
   ms?: number;
+  /** 源禁用搜索接口（如 Hlzy/奥斯卡）：不是故障，不计健康惩罚 */
+  unsupported?: boolean;
+  /** 上游搜索总页数（pagecount），前端据此判断能否续抓 */
+  totalPages?: number;
+  /** 本次实际抓到的最后一页（上游页码） */
+  fetchedThrough?: number;
 }
 
 // —— 画质（按「源 + 影片」记录） ——
@@ -113,7 +119,11 @@ export interface QualityProbeResult {
 
 export interface SearchResponse {
   list: SearchResultItem[];
-  failures: { sourceKey: string; error: string; timedOut?: boolean }[];
+  failures: { sourceKey: string; error: string; timedOut?: boolean; unsupported?: boolean }[];
+  /** 上游还有更多搜索页可续抓（翻页到已加载末尾时前端自动续抓） */
+  hasMore?: boolean;
+  /** 续抓时传给 /api/search 的 startPage（上游页码） */
+  nextStartPage?: number;
 }
 
 /** /api/home：当前所选采集站的首页动态内容（最新更新 + 分类分区） */
@@ -154,7 +164,7 @@ export interface HomeResponse {
 /** /api/search?stream=1 的 NDJSON 事件：逐源推送 + 最终聚合 */
 export type SearchStreamEvent =
   | ({ type: 'source' } & SourceSearchOutcome)
-  | { type: 'done'; list: SearchResultItem[]; failures: SearchResponse['failures'] };
+  | { type: 'done'; list: SearchResultItem[]; failures: SearchResponse['failures']; hasMore?: boolean; nextStartPage?: number };
 
 export interface DoubanResponse {
   items: DoubanItem[];

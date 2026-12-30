@@ -11,6 +11,8 @@ interface SearchBody {
   wd: string;
   sources: SourceConfig[];
   filterAdult?: boolean;
+  /** 上游搜索起始页（续抓更多结果时传上一批的 nextStartPage），默认 1 */
+  startPage?: number;
 }
 
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
@@ -24,9 +26,9 @@ function cleanCmsBase(url: string): string {
 
 
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
-function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean): string {
+function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean, startPage: number): string {
   const urls = sources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
-  return `search:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
+  return `search:${wd}\n${filterAdult ? 1 : 0}\n${startPage}\n${urls}`;
 }
 
 /**
@@ -71,7 +73,7 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string, maxPages: number): Promise<SourceSearchOutcome> {
+async function searchSource(source: SourceConfig, wd: string, maxPages: number, startPage = 1): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
@@ -115,20 +117,26 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number):
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
-    // 部分源（如奥斯卡）禁用搜索接口，返回纯文本 "err not serarch"
-    if (!text.trimStart().startsWith('{')) throw new Error('该源不支持搜索');
+    // 部分源（如奥斯卡/Hlzy）禁用搜索接口，返回纯文本 "err not serarch"/"禁止搜索"
+    if (!text.trimStart().startsWith('{')) {
+      const err = new Error('该源不支持搜索') as Error & { unsupported?: boolean };
+      err.unsupported = true;
+      throw err;
+    }
     return parseCmsJson(text);
   };
 
   const run = async (): Promise<SourceSearchOutcome> => {
-    const first = await fetchPage(1);
+    const first = await fetchPage(startPage);
     const list = parseSearchList(first, source);
-    // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
+    // 源站真实总页数；pagecount 缺失或非法时视为只有起始页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
-    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, maxPages);
-    if (pageCount > 1) {
+    const totalPages = Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1;
+    // 本批抓取页数 = 配置上限与剩余页数取较小者（续抓时 startPage>1）
+    const fetchCount = Math.max(0, Math.min(maxPages, totalPages - startPage + 1));
+    if (fetchCount > 1) {
       const extraPages = await Promise.all(
-        Array.from({ length: pageCount - 1 }, (_, i) => i + 2).map(async (page) => {
+        Array.from({ length: fetchCount - 1 }, (_, i) => startPage + i + 1).map(async (page) => {
           try {
             return parseSearchList(await fetchPage(page), source);
           } catch {
@@ -138,7 +146,13 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number):
       );
       list.push(...extraPages.flat());
     }
-    return { sourceKey: source.key, ok: true, list };
+    return {
+      sourceKey: source.key,
+      ok: true,
+      list,
+      totalPages,
+      fetchedThrough: startPage + Math.max(1, fetchCount) - 1,
+    };
   };
 
   try {
@@ -152,6 +166,7 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number):
           list: [],
           error: err instanceof Error ? err.message : '请求失败',
           timedOut: isTimeoutError(err),
+          unsupported: !!(err as { unsupported?: boolean })?.unsupported,
         })
       );
     return await Promise.race([runPromise, deadline]);
@@ -169,7 +184,13 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number):
 }
 
 /** 合并 + 去重 + 过滤 + 排序，stream 与非 stream 两种模式共用 */
-function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAdult: boolean): SearchResponse {
+function aggregateOutcomes(
+  outcomes: SourceSearchOutcome[],
+  wd: string,
+  filterAdult: boolean,
+  startPage = 1,
+  maxPagesPerSource = SEARCH_MAX_PAGES
+): SearchResponse {
   const seen = new Set<string>();
   let list = outcomes.flatMap((o) => o.list).filter((item) => {
     const key = `${item.sourceKey}_${item.vodId}`;
@@ -195,9 +216,18 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
 
   const failures = outcomes
     .filter((o) => !o.ok)
-    .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
+    .map((o) => ({
+      sourceKey: o.sourceKey,
+      error: o.error || '请求失败',
+      timedOut: o.timedOut,
+      unsupported: o.unsupported,
+    }));
 
-  return { list, failures };
+  // 任一源上游总页数超过本批抓到的最后一页，即可续抓下一批
+  const hasMore = outcomes.some(
+    (o) => o.ok && (o.totalPages ?? 1) > (o.fetchedThrough ?? startPage)
+  );
+  return { list, failures, hasMore, nextStartPage: startPage + maxPagesPerSource };
 }
 
 /**
@@ -231,13 +261,20 @@ export async function POST(req: Request) {
     Math.min(SEARCH_MAX_PAGES, Math.floor(SEARCH_TOTAL_PAGE_BUDGET / sources.length))
   );
   const filterAdult = body.filterAdult !== false;
+  const startPage = Math.min(10000, Math.max(1, Math.floor(body.startPage || 1) || 1));
 
-  const cacheKey = searchCacheKey(wd, sources, filterAdult);
+  const cacheKey = searchCacheKey(wd, sources, filterAdult, startPage);
   const cached = getCache<SearchResponse>(cacheKey);
   if (cached) {
     // 流式模式下缓存命中也要走 done 事件，客户端解析逻辑保持单一
     if (new URL(req.url).searchParams.get('stream') === '1') {
-      const event: SearchStreamEvent = { type: 'done', list: cached.list, failures: cached.failures };
+      const event: SearchStreamEvent = {
+        type: 'done',
+        list: cached.list,
+        failures: cached.failures,
+        hasMore: cached.hasMore,
+        nextStartPage: cached.nextStartPage,
+      };
       return new Response(JSON.stringify(event) + '\n', {
         headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' },
       });
@@ -247,8 +284,10 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd, maxPagesPerSource)));
-    const payload = aggregateOutcomes(outcomes, wd, filterAdult);
+    const outcomes = await Promise.all(
+      sources.map((source) => searchSource(source, wd, maxPagesPerSource, startPage))
+    );
+    const payload = aggregateOutcomes(outcomes, wd, filterAdult, startPage, maxPagesPerSource);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
   }
@@ -270,17 +309,23 @@ export async function POST(req: Request) {
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
       await Promise.all(
         sources.map(async (source, i) => {
-          const outcome = await searchSource(source, wd, maxPagesPerSource);
+          const outcome = await searchSource(source, wd, maxPagesPerSource, startPage);
           outcomes[i] = outcome;
           // 中间结果与最终结果共用去重和过滤规则，避免无关/成人条目短暂出现在页面上。
-          const { list } = aggregateOutcomes([outcome], wd, filterAdult);
+          const { list } = aggregateOutcomes([outcome], wd, filterAdult, startPage, maxPagesPerSource);
           send({ type: 'source', ...outcome, list });
         })
       );
 
-      const payload = aggregateOutcomes(outcomes, wd, filterAdult);
+      const payload = aggregateOutcomes(outcomes, wd, filterAdult, startPage, maxPagesPerSource);
       setCache(cacheKey, payload, SEARCH_CACHE_TTL);
-      send({ type: 'done', list: payload.list, failures: payload.failures });
+      send({
+        type: 'done',
+        list: payload.list,
+        failures: payload.failures,
+        hasMore: payload.hasMore,
+        nextStartPage: payload.nextStartPage,
+      });
       closed = true;
       try {
         controller.close();

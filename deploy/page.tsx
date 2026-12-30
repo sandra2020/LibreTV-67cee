@@ -21,8 +21,8 @@ import { SiteFooter } from '@/components/site-footer';
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
  * 搜索状态由 React Query 管理，失败源在结果区顶部以非阻塞方式展示。
  */
-/** 搜索结果分批渲染的批大小：一次挂载上千张卡片会明显掉帧 */
-const RESULT_PAGE_SIZE = 60;
+/** 搜索结果单页条数（与首页分类一致：16/页，分页器右下角） */
+const RESULT_PAGE_SIZE = 16;
 
 export default function HomePage() {
   return (
@@ -124,6 +124,8 @@ function HomeContent() {
         // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
         onSource: (outcome) => {
           setStreamedOutcomes((prev) => [...prev, outcome]);
+          // 源禁用搜索接口（如 Hlzy/奥斯卡）不是故障：不记健康惩罚，避免误停用
+          if (outcome.unsupported) return;
           for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
             toast(
               ev.permanent
@@ -178,14 +180,75 @@ function HomeContent() {
     searchQuery.data?.failures ??
     streamedOutcomes
       .filter((o) => !o.ok)
-      .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
+      .map((o) => ({
+        sourceKey: o.sourceKey,
+        error: o.error || '请求失败',
+        timedOut: o.timedOut,
+        unsupported: o.unsupported,
+      }));
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 分批渲染：新一次搜索（groups 变化）时重置回首批
-  const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  // 续抓批次：翻页到已加载末尾且上游还有更多页时，按 nextStartPage 继续抓一批并追加
+  const [extraList, setExtraList] = useState<typeof list>([]);
+  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
+  const [nextStartPage, setNextStartPage] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  useEffect(() => {
+    setExtraList([]);
+    setExtraHasMore(null);
+    setNextStartPage(null);
+  }, [urlQuery, querySourceSignature, yellowFilter]);
+  const allGroups = useMemo(() => {
+    if (!extraList.length) return groups;
+    const seen = new Set<string>();
+    const merged = [...list, ...extraList].filter((item) => {
+      const key = `${item.sourceKey}_${item.vodId}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return aggregateResults(merged);
+  }, [groups, list, extraList]);
+  const hasMoreUpstream = extraHasMore ?? searchQuery.data?.hasMore ?? false;
+  const loadMoreUpstream = async () => {
+    const start = nextStartPage ?? searchQuery.data?.nextStartPage;
+    if (!start || loadingMore || !hasMoreUpstream) return;
+    setLoadingMore(true);
+    try {
+      const sources = querySources.filter(
+        (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
+      );
+      const res = await api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
+        startPage: start,
+      });
+      setExtraList((prev) => [...prev, ...res.list]);
+      setExtraHasMore(!!res.hasMore);
+      setNextStartPage(res.nextStartPage ?? null);
+    } catch {
+      toast('加载更多结果失败，请重试', 'warning');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // 分页展示：16/页；新一次搜索重置回第 1 页
+  const [resultPage, setResultPage] = useState(1);
+  useEffect(() => setResultPage(1), [urlQuery, querySourceSignature, yellowFilter]);
+  const loadedPageCount = Math.max(1, Math.ceil(allGroups.length / RESULT_PAGE_SIZE));
+  // 上游还有更多时多给一页入口，点过去自动续抓
+  const resultPageCount = hasMoreUpstream ? loadedPageCount + 1 : loadedPageCount;
+  const visibleGroups = useMemo(
+    () => allGroups.slice((resultPage - 1) * RESULT_PAGE_SIZE, resultPage * RESULT_PAGE_SIZE),
+    [allGroups, resultPage]
+  );
+  const gotoResultPage = (p: number) => {
+    const target = Math.min(Math.max(1, p), resultPageCount);
+    setResultPage(target);
+    if (target > loadedPageCount && hasMoreUpstream) void loadMoreUpstream();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  // 续抓回来后若正停在「待加载页」，内容自动填充（visibleGroups 随 allGroups 变化）
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -317,7 +380,10 @@ function HomeContent() {
                 ) : (
                   searchQuery.data && (
                     <span className="text-faint">
-                      （{groups.length} 部影片 · {list.length} 条结果{failures.length > 0 && `，${failures.length} 个源失败`}）
+                      （{allGroups.length} 部影片 · {list.length + extraList.length} 条结果
+                      {hasMoreUpstream && '，上游还有更多'}
+                      {failures.filter((f) => !f.unsupported).length > 0 &&
+                        `，${failures.filter((f) => !f.unsupported).length} 个源失败`}）
                     </span>
                   )
                 )}
@@ -329,8 +395,8 @@ function HomeContent() {
                 <span className="text-faint">{isSearching ? '以下源暂时无响应：' : '部分点播源请求失败：'}</span>
                 {failures.map((f) => (
                   <span key={f.sourceKey} className={f.timedOut ? 'text-warning' : 'text-faint'}>
-                    {f.timedOut ? '⏱' : '✗'} {sourceName(f.sourceKey)}
-                    {f.timedOut ? ' 超时' : ''}
+                    {f.unsupported ? '⊘' : f.timedOut ? '⏱' : '✗'} {sourceName(f.sourceKey)}
+                    {f.unsupported ? ' 不支持搜索（首页/分类可用）' : f.timedOut ? ' 超时' : ''}
                   </span>
                 ))}
               </div>
@@ -364,15 +430,15 @@ function HomeContent() {
                     />
                   ))}
                 </div>
-                {groups.length > visibleCount && (
-                  <div className="flex justify-center mt-4">
-                    <button
-                      className="btn-ghost btn-sm"
-                      onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
-                    >
-                      加载更多（还有 {groups.length - visibleCount} 部）
-                    </button>
-                  </div>
+                {loadingMore && (
+                  <div className="text-center text-xs text-faint mt-4">正在加载更多结果…</div>
+                )}
+                {resultPageCount > 1 && (
+                  <SearchPager
+                    page={resultPage}
+                    pageCount={resultPageCount}
+                    onChange={gotoResultPage}
+                  />
                 )}
               </>
             ) : isSearching ? (
@@ -423,6 +489,56 @@ function HomeContent() {
       <SiteFooter />
 
     </div>
+  );
+}
+
+/** 搜索结果分页器：与首页分类分页一致（右下角，上一页/页码窗口/下一页） */
+function SearchPager({
+  page,
+  pageCount,
+  onChange,
+}: {
+  page: number;
+  pageCount: number;
+  onChange: (page: number) => void;
+}) {
+  const windowPages = [page - 1, page, page + 1].filter((n) => n > 1 && n < pageCount);
+  const btn = (n: number) => (
+    <button
+      key={n}
+      aria-current={n === page ? 'page' : undefined}
+      className={`page-btn px-3 py-1.5 rounded-full text-xs ${
+        n === page ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
+      }`}
+      onClick={() => onChange(n)}
+    >
+      {n}
+    </button>
+  );
+  return (
+    <nav aria-label="搜索结果分页" className="flex items-center justify-end gap-1.5 mt-4">
+      <button
+        className="page-btn px-3 py-1.5 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover disabled:opacity-40 disabled:pointer-events-none"
+        disabled={page <= 1}
+        onClick={() => onChange(page - 1)}
+      >
+        上一页
+      </button>
+      {btn(1)}
+      {windowPages[0] > 2 && <span className="text-xs text-faint px-0.5">…</span>}
+      {windowPages.map(btn)}
+      {windowPages[windowPages.length - 1] < pageCount - 1 && (
+        <span className="text-xs text-faint px-0.5">…</span>
+      )}
+      {pageCount > 1 && btn(pageCount)}
+      <button
+        className="page-btn px-3 py-1.5 rounded-full text-xs bg-chip text-muted hover:text-content hover:bg-hover disabled:opacity-40 disabled:pointer-events-none"
+        disabled={page >= pageCount}
+        onClick={() => onChange(page + 1)}
+      >
+        下一页
+      </button>
+    </nav>
   );
 }
 
