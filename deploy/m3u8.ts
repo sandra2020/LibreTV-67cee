@@ -310,6 +310,89 @@ function stripInterstitialAdGroups(m3u8Content: string): string {
   return lines.filter((_, idx) => !drop[idx]).join('\n');
 }
 
+/**
+ * 剔除「机械分组里重复出现的短模式组」（如意资源 NBA 实测：全片被采集云
+ * 重新切片，DISCONTINUITY 每 6 片机械打一个、388 组全同构，广告组与正片
+ * 同目录、同分辨率、同分组，URL/目录/时长规则全部失效；唯一播放列表层
+ * 信号是广告被原样插入两次——EXTINF 时长序列 [4,4,4,4,4,1] 在第 18 与
+ * 120 组精确重复，逐片抽帧确认两处都是同一博彩广告，PTS 在广告组重置
+ * 而正片跨组连续）。保守判定（全部满足才剔除）：
+ * 1. 机械分组：≥20 组且众数片数占比 ≥80%；
+ * 2. 该组 EXTINF 序列在全表精确重复 ≥2 次且跨度 ≥5 组（正片时长序列
+ *    几乎不精确重复，实测重复的正片模式都是整组等长 4s 的满组）；
+ * 3. 组总时长 ≤30s 且 ≤ 全组中位时长的 90%（广告 21s vs 中位 24s）；
+ * 4. 末片 ≤1.5s（广告尾片；正片短片随机出现在组内任意位置，末位短尾
+ *    的满组模式重复才是插入广告的指纹）。
+ * 只出现一次的同类广告覆盖不到（宁漏删不误伤）；末组即使命中也保留
+ * （片尾组短尾是正常收尾）。
+ */
+function stripRepeatedAdGroups(m3u8Content: string): string {
+  if (!m3u8Content) return '';
+  const lines = m3u8Content.split('\n');
+  const isDisc = (l: string) => l.trim() === '#EXT-X-DISCONTINUITY';
+  const isSegment = (l: string) => {
+    const t = l.trim();
+    return t !== '' && !t.startsWith('#');
+  };
+  const groups = scanGroups(lines, isDisc, isSegment).filter((g) => g.count > 0);
+  if (groups.length < 20) return m3u8Content;
+  const countFreq = new Map<number, number>();
+  for (const g of groups) countFreq.set(g.count, (countFreq.get(g.count) ?? 0) + 1);
+  const modalShare = Math.max(...countFreq.values()) / groups.length;
+  if (modalShare < 0.8) return m3u8Content;
+  const sortedSeconds = groups.map((g) => g.seconds).sort((a, b) => a - b);
+  const medianSeconds = sortedSeconds[Math.floor(sortedSeconds.length / 2)];
+  if (medianSeconds <= 0) return m3u8Content;
+
+  const patterns = groups.map((g) => {
+    const durs: number[] = [];
+    for (let i = g.start; i < g.end; i++) {
+      const m = lines[i].trim().match(/^#EXTINF:([\d.]+)/);
+      if (m) durs.push(parseFloat(m[1]) || 0);
+    }
+    return durs;
+  });
+  const patternIdx = new Map<string, number[]>();
+  patterns.forEach((durs, idx) => {
+    const key = durs.map((d) => d.toFixed(3)).join(',');
+    const arr = patternIdx.get(key) ?? [];
+    arr.push(idx);
+    patternIdx.set(key, arr);
+  });
+
+  const drop = new Array<boolean>(lines.length).fill(false);
+  groups.forEach((g, idx) => {
+    if (idx === groups.length - 1) return;
+    const durs = patterns[idx];
+    if (durs.length === 0) return;
+    if (g.seconds <= 0 || g.seconds > 30 || g.seconds > medianSeconds * 0.9) return;
+    if (durs[durs.length - 1] > 1.5) return;
+    const same = patternIdx.get(durs.map((d) => d.toFixed(3)).join(',')) ?? [];
+    if (same.length < 2 || Math.max(...same) - Math.min(...same) < 5) return;
+    if (g.discLine >= 0) drop[g.discLine] = true;
+    for (let i = g.start; i < g.end; i++) {
+      const t = lines[i].trim();
+      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
+      if (
+        g.discLine < 0 &&
+        (t === '#EXTM3U' ||
+          t.startsWith('#EXT-X-VERSION') ||
+          t.startsWith('#EXT-X-TARGETDURATION') ||
+          t.startsWith('#EXT-X-PLAYLIST-TYPE') ||
+          t.startsWith('#EXT-X-MEDIA-SEQUENCE') ||
+          t.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE') ||
+          t.startsWith('#EXT-X-INDEPENDENT-SEGMENTS') ||
+          t.startsWith('#EXT-X-START'))
+      ) {
+        continue;
+      }
+      drop[i] = true;
+    }
+  });
+  if (!drop.some(Boolean)) return m3u8Content;
+  return lines.filter((_, idx) => !drop[idx]).join('\n');
+}
+
 /** 清除首个分片之前的 DISCONTINUITY：其前没有媒体内容，标记无语义（hls.js 的 cc 从 0 开始） */
 function stripLeadingDisc(content: string): string {
   const lines = content.split('\n');
@@ -474,7 +557,9 @@ export function stripAdGroups(m3u8Content: string): string {
   const out = stripLeadingDisc(
     stripLeadAdGroup(
       stripInterstitialAdGroups(
-        stripMarkedAdGroups(stripForeignDirAdGroups(stripMechanicalDisc(sanitized)))
+        stripRepeatedAdGroups(
+          stripMarkedAdGroups(stripForeignDirAdGroups(stripMechanicalDisc(sanitized)))
+        )
       )
     )
   );
