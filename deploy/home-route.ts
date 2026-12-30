@@ -106,10 +106,10 @@ function toCmsPage(data: unknown, source: SourceConfig): CmsPage {
 async function fetchPagedItems(
   fetchPage: (pg: number) => Promise<CmsPage>,
   page: number
-): Promise<{ groups: TimedItem[]; pageCount: number }> {
+): Promise<{ groups: TimedItem[]; pageCount: number; total: number }> {
   const first = await fetchPage(1);
   const pageSize = first.limit || first.rawCount;
-  if (pageSize <= 0) return { groups: [], pageCount: 1 };
+  if (pageSize <= 0) return { groups: [], pageCount: 1, total: first.total };
   const uiPageCount = Math.max(
     1,
     Math.ceil((first.total || first.pageCount * pageSize) / SECTION_ITEM_LIMIT)
@@ -128,7 +128,11 @@ async function fetchPagedItems(
     collected.push(...rows);
     if (data.rawCount < pageSize) break; // 已是上游末页
   }
-  return { groups: collected.slice(0, SECTION_ITEM_LIMIT), pageCount: uiPageCount };
+  return {
+    groups: collected.slice(0, SECTION_ITEM_LIMIT),
+    pageCount: uiPageCount,
+    total: first.total || first.pageCount * pageSize,
+  };
 }
 
 function buildCategoryTree(classes: CmsClass[], filterAdult: boolean, kind: 'vod' | 'art' = 'vod'): HomeCategory[] {
@@ -324,7 +328,12 @@ async function handlePost(req: Request) {
     if (latest.length === 0 && categories.length === 0) {
       return NextResponse.json({ error: '该源暂无可展示内容' }, { status: 502 });
     }
-    const result: HomeResponse = { sourceName: source.name, sections, categories };
+    const result: HomeResponse = {
+      sourceName: source.name,
+      sourceTotal: latestPaged.total,
+      sections,
+      categories,
+    };
     setCache(cacheKey, result, HOME_CACHE_TTL);
     return NextResponse.json(result);
   } catch (err) {

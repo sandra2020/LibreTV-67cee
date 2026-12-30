@@ -173,6 +173,11 @@ export function SourceHome({
         {categories.map((cat) =>
           chip(cat.name, path[0]?.id === cat.id && path[0]?.kind === cat.kind, () => selectPath([cat]), `${cat.kind ?? 'vod'}:${cat.id}`)
         )}
+        {(query.data.sourceTotal ?? 0) > 0 && (
+          <span className="ml-auto text-xs text-faint whitespace-nowrap">
+            资源总数{query.data.sourceTotal}
+          </span>
+        )}
       </div>
       {path.map((node, level) =>
         (node.children?.length ?? 0) > 0 ? (

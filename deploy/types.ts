@@ -164,6 +164,8 @@ export interface ArtDetailResponse {
 
 export interface HomeResponse {
   sourceName: string;
+  /** 当前源资源总数（上游 total），首页分类标签行最右边展示 */
+  sourceTotal?: number;
   sections: HomeSection[];
   /** 采集接口分类树（一级→二级→更深层级），首页逐层标签用 */
   categories?: HomeCategory[];
