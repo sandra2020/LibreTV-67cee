@@ -11,8 +11,12 @@ interface SearchBody {
   wd: string;
   sources: SourceConfig[];
   filterAdult?: boolean;
-  /** 上游搜索起始页（续抓更多结果时传上一批的 nextStartPage），默认 1 */
+  /** 上游搜索起始页（续抓/直达任意展示页时传对应上游页），默认 1 */
   startPage?: number;
+  /** 本批最多抓取的上游页数（直达抓取时只抓覆盖该展示页的 1–2 页），默认 SEARCH_MAX_PAGES */
+  pageCount?: number;
+  /** 保持上游原始顺序不按名称排序（直达抓取需按偏移切片，排序会错位） */
+  preserveOrder?: boolean;
 }
 
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
@@ -26,9 +30,9 @@ function cleanCmsBase(url: string): string {
 
 
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
-function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean, startPage: number): string {
+function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean, startPage: number, pageCount: number, preserveOrder: boolean): string {
   const urls = sources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
-  return `search:${wd}\n${filterAdult ? 1 : 0}\n${startPage}\n${urls}`;
+  return `search:${wd}\n${filterAdult ? 1 : 0}\n${startPage}\n${pageCount}\n${preserveOrder ? 1 : 0}\n${urls}`;
 }
 
 /**
@@ -133,6 +137,8 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number, 
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
     const totalPages = Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1;
     // 上游该关键字总数据量（total）；缺失时按 总页数×本页条数 估算
+    const rawLimit = parseInt(String((first as { limit?: unknown }).limit ?? ''), 10);
+    const pageSize = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : Math.max(1, list.length);
     const rawTotal = parseInt(String((first as { total?: unknown }).total ?? ''), 10);
     const total = Number.isFinite(rawTotal) && rawTotal >= 0
       ? rawTotal
@@ -157,6 +163,7 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number, 
       list,
       totalPages,
       total,
+      pageSize,
       fetchedThrough: startPage + Math.max(1, fetchCount) - 1,
     };
   };
@@ -195,7 +202,8 @@ function aggregateOutcomes(
   wd: string,
   filterAdult: boolean,
   startPage = 1,
-  maxPagesPerSource = SEARCH_MAX_PAGES
+  maxPagesPerSource = SEARCH_MAX_PAGES,
+  preserveOrder = false
 ): SearchResponse {
   const seen = new Set<string>();
   let list = outcomes.flatMap((o) => o.list).filter((item) => {
@@ -209,9 +217,10 @@ function aggregateOutcomes(
   // 部分源站做分词/OR 模糊搜索（搜「摔跤吧！爸爸」返回一堆「爸爸XXX」），按关键词过滤
   list = filterRelevantResults(list, wd);
 
-  // 精确命中（忽略标点差异）排在最前，其余按名称（与旧版一致），名称相同按源名
+  // 精确命中（忽略标点差异）排在最前，其余按名称（与旧版一致），名称相同按源名；
+  // 直达抓取（preserveOrder）保持上游顺序，前端按偏移切片才不错位
   const exact = normalizeTitle(wd);
-  list.sort((a, b) => {
+  if (!preserveOrder) list.sort((a, b) => {
     const aExact = normalizeTitle(a.name || '') === exact ? 0 : 1;
     const bExact = normalizeTitle(b.name || '') === exact ? 0 : 1;
     if (aExact !== bExact) return aExact - bExact;
@@ -234,7 +243,8 @@ function aggregateOutcomes(
     (o) => o.ok && (o.totalPages ?? 1) > (o.fetchedThrough ?? startPage)
   );
   const upstreamTotal = outcomes.reduce((sum, o) => sum + (o.ok ? (o.total ?? 0) : 0), 0);
-  return { list, failures, hasMore, nextStartPage: startPage + maxPagesPerSource, upstreamTotal };
+  const upstreamPageSize = outcomes.find((o) => o.ok && o.pageSize)?.pageSize;
+  return { list, failures, hasMore, nextStartPage: startPage + maxPagesPerSource, upstreamTotal, upstreamPageSize };
 }
 
 /**
@@ -269,8 +279,13 @@ export async function POST(req: Request) {
   );
   const filterAdult = body.filterAdult !== false;
   const startPage = Math.min(10000, Math.max(1, Math.floor(body.startPage || 1) || 1));
+  const pageCount = Math.min(
+    maxPagesPerSource,
+    Math.max(1, Math.floor(body.pageCount || maxPagesPerSource) || maxPagesPerSource)
+  );
+  const preserveOrder = body.preserveOrder === true;
 
-  const cacheKey = searchCacheKey(wd, sources, filterAdult, startPage);
+  const cacheKey = searchCacheKey(wd, sources, filterAdult, startPage, pageCount, preserveOrder);
   const cached = getCache<SearchResponse>(cacheKey);
   if (cached) {
     // 流式模式下缓存命中也要走 done 事件，客户端解析逻辑保持单一
@@ -282,6 +297,7 @@ export async function POST(req: Request) {
         hasMore: cached.hasMore,
         nextStartPage: cached.nextStartPage,
         upstreamTotal: cached.upstreamTotal,
+        upstreamPageSize: cached.upstreamPageSize,
       };
       return new Response(JSON.stringify(event) + '\n', {
         headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -293,9 +309,9 @@ export async function POST(req: Request) {
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
     const outcomes = await Promise.all(
-      sources.map((source) => searchSource(source, wd, maxPagesPerSource, startPage))
+      sources.map((source) => searchSource(source, wd, pageCount, startPage))
     );
-    const payload = aggregateOutcomes(outcomes, wd, filterAdult, startPage, maxPagesPerSource);
+    const payload = aggregateOutcomes(outcomes, wd, filterAdult, startPage, pageCount, preserveOrder);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
   }
@@ -317,15 +333,15 @@ export async function POST(req: Request) {
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
       await Promise.all(
         sources.map(async (source, i) => {
-          const outcome = await searchSource(source, wd, maxPagesPerSource, startPage);
+          const outcome = await searchSource(source, wd, pageCount, startPage);
           outcomes[i] = outcome;
           // 中间结果与最终结果共用去重和过滤规则，避免无关/成人条目短暂出现在页面上。
-          const { list } = aggregateOutcomes([outcome], wd, filterAdult, startPage, maxPagesPerSource);
+          const { list } = aggregateOutcomes([outcome], wd, filterAdult, startPage, pageCount, preserveOrder);
           send({ type: 'source', ...outcome, list });
         })
       );
 
-      const payload = aggregateOutcomes(outcomes, wd, filterAdult, startPage, maxPagesPerSource);
+      const payload = aggregateOutcomes(outcomes, wd, filterAdult, startPage, pageCount, preserveOrder);
       setCache(cacheKey, payload, SEARCH_CACHE_TTL);
       send({
         type: 'done',
@@ -334,6 +350,7 @@ export async function POST(req: Request) {
         hasMore: payload.hasMore,
         nextStartPage: payload.nextStartPage,
         upstreamTotal: payload.upstreamTotal,
+        upstreamPageSize: payload.upstreamPageSize,
       });
       closed = true;
       try {

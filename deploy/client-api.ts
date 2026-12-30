@@ -127,7 +127,7 @@ export const api = {
     wd: string,
     sources: SourceConfig[],
     filterAdult: boolean,
-    opts?: { signal?: AbortSignal; onSource?: (outcome: SourceSearchOutcome) => void; startPage?: number }
+    opts?: { signal?: AbortSignal; onSource?: (outcome: SourceSearchOutcome) => void; startPage?: number; pageCount?: number; preserveOrder?: boolean }
   ): Promise<SearchResponse> => {
     const signal = opts?.signal;
     const onSource = opts?.onSource;
@@ -136,7 +136,7 @@ export const api = {
       return request<SearchResponse>('/api/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wd, sources, filterAdult, startPage }),
+        body: JSON.stringify({ wd, sources, filterAdult, startPage, pageCount: opts?.pageCount, preserveOrder: opts?.preserveOrder }),
         signal,
       });
     }
@@ -523,7 +523,7 @@ async function searchStream(
       if (event.type === 'source') {
         onSource(event);
       } else if (event.type === 'done') {
-        final = { list: event.list, failures: event.failures, hasMore: event.hasMore, nextStartPage: event.nextStartPage, upstreamTotal: event.upstreamTotal };
+        final = { list: event.list, failures: event.failures, hasMore: event.hasMore, nextStartPage: event.nextStartPage, upstreamTotal: event.upstreamTotal, upstreamPageSize: event.upstreamPageSize };
       }
     });
     return final;

@@ -189,48 +189,15 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 续抓批次：翻页到已加载末尾且上游还有更多页时，按 nextStartPage 继续抓一批并追加
-  const [extraList, setExtraList] = useState<typeof list>([]);
-  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
-  const [nextStartPage, setNextStartPage] = useState<number | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  // 直达抓取缓存：点任意展示页时按偏移换算上游页直接抓（不再逐批续抓才能到）
+  const [directPages, setDirectPages] = useState<Record<number, typeof list>>({});
+  const [loadingPage, setLoadingPage] = useState<number | null>(null);
   useEffect(() => {
-    setExtraList([]);
-    setExtraHasMore(null);
-    setNextStartPage(null);
+    setDirectPages({});
+    setLoadingPage(null);
   }, [urlQuery, querySourceSignature, yellowFilter]);
-  const allGroups = useMemo(() => {
-    if (!extraList.length) return groups;
-    const seen = new Set<string>();
-    const merged = [...list, ...extraList].filter((item) => {
-      const key = `${item.sourceKey}_${item.vodId}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    return aggregateResults(merged);
-  }, [groups, list, extraList]);
-  const hasMoreUpstream = extraHasMore ?? searchQuery.data?.hasMore ?? false;
-  const loadMoreUpstream = async () => {
-    const start = nextStartPage ?? searchQuery.data?.nextStartPage;
-    if (!start || loadingMore || !hasMoreUpstream) return;
-    setLoadingMore(true);
-    try {
-      const sources = querySources.filter(
-        (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
-      );
-      const res = await api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
-        startPage: start,
-      });
-      setExtraList((prev) => [...prev, ...res.list]);
-      setExtraHasMore(!!res.hasMore);
-      setNextStartPage(res.nextStartPage ?? null);
-    } catch {
-      toast('加载更多结果失败，请重试', 'warning');
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+  const upstreamTotal = searchQuery.data?.upstreamTotal;
+  const upstreamPageSize = searchQuery.data?.upstreamPageSize || 20;
 
   // 分页展示：18/页；新一次搜索重置回第 1 页
   const [resultPage, setResultPage] = useState(1);
@@ -246,20 +213,48 @@ function HomeContent() {
     return () => window.removeEventListener('sandrass:reset-home', onResetHome);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const loadedPageCount = Math.max(1, Math.ceil(allGroups.length / RESULT_PAGE_SIZE));
-  // 上游还有更多时多给一页入口，点过去自动续抓
-  const resultPageCount = hasMoreUpstream ? loadedPageCount + 1 : loadedPageCount;
-  const visibleGroups = useMemo(
-    () => allGroups.slice((resultPage - 1) * RESULT_PAGE_SIZE, resultPage * RESULT_PAGE_SIZE),
-    [allGroups, resultPage]
-  );
+  const loadedPageCount = Math.max(1, Math.ceil(groups.length / RESULT_PAGE_SIZE));
+  // 最大页数按上游总数据量算（如 3029 条 / 18 每页 = 169 页），标题与分页器同步
+  const resultPageCount = upstreamTotal
+    ? Math.max(loadedPageCount, Math.ceil(upstreamTotal / RESULT_PAGE_SIZE))
+    : loadedPageCount;
+  const visibleGroups = useMemo(() => {
+    if (resultPage > loadedPageCount) {
+      const items = directPages[resultPage];
+      return items ? aggregateResults(items) : [];
+    }
+    return groups.slice((resultPage - 1) * RESULT_PAGE_SIZE, resultPage * RESULT_PAGE_SIZE);
+  }, [groups, resultPage, loadedPageCount, directPages]);
   const gotoResultPage = (p: number) => {
     const target = Math.min(Math.max(1, p), resultPageCount);
     setResultPage(target);
-    if (target > loadedPageCount && hasMoreUpstream) void loadMoreUpstream();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    // 已加载批次内或已直达抓过的页直接展示；其余按偏移换算上游页直抓覆盖的 1–2 页
+    if (target <= loadedPageCount || directPages[target] || loadingPage === target) return;
+    const startOffset = (target - 1) * RESULT_PAGE_SIZE;
+    const endOffset = Math.min(target * RESULT_PAGE_SIZE, upstreamTotal ?? target * RESULT_PAGE_SIZE) - 1;
+    const upStart = Math.floor(startOffset / upstreamPageSize) + 1;
+    const upEnd = Math.floor(endOffset / upstreamPageSize) + 1;
+    setLoadingPage(target);
+    const sources = querySources.filter(
+      (src) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, src.key)
+    );
+    api
+      .search(urlQuery.slice(0, 100), sources, yellowFilter, {
+        startPage: upStart,
+        pageCount: upEnd - upStart + 1,
+        preserveOrder: true,
+      })
+      .then((res) => {
+        const localStart = startOffset - (upStart - 1) * upstreamPageSize;
+        setDirectPages((prev) => ({
+          ...prev,
+          [target]: res.list.slice(localStart, localStart + RESULT_PAGE_SIZE),
+        }));
+      })
+      .catch(() => toast('加载该页结果失败，请重试', 'warning'))
+      .finally(() => setLoadingPage((cur) => (cur === target ? null : cur)));
   };
-  // 续抓回来后若正停在「待加载页」，内容自动填充（visibleGroups 随 allGroups 变化）
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -391,8 +386,7 @@ function HomeContent() {
                 ) : (
                   searchQuery.data && (
                     <span className="text-faint">
-                      （上游共 {searchQuery.data.upstreamTotal ?? list.length + extraList.length} 条
-                      {' · '}已加载 {list.length + extraList.length} 条
+                      （上游共 {searchQuery.data.upstreamTotal ?? list.length} 条
                       {' · '}每页 {RESULT_PAGE_SIZE} 条
                       {resultPageCount > 1 && ` · 第 ${Math.min(resultPage, resultPageCount)}/${resultPageCount} 页`}
                       {failures.filter((f) => !f.unsupported).length > 0 &&
@@ -452,8 +446,8 @@ function HomeContent() {
                     />
                   ))}
                 </div>
-                {loadingMore && (
-                  <div className="text-center text-xs text-faint mt-4">正在加载更多结果…</div>
+                {loadingPage === resultPage && visibleGroups.length === 0 && (
+                  <div className="text-center text-xs text-faint mt-4">正在加载第 {resultPage} 页…</div>
                 )}
                 {resultPageCount > 1 && (
                   <SearchPager

@@ -81,6 +81,8 @@ export interface SourceSearchOutcome {
   total?: number;
   /** 本次实际抓到的最后一页（上游页码） */
   fetchedThrough?: number;
+  /** 上游搜索每页条数（limit），前端换算展示页→上游页直达抓取用 */
+  pageSize?: number;
 }
 
 // —— 画质（按「源 + 影片」记录） ——
@@ -128,6 +130,8 @@ export interface SearchResponse {
   nextStartPage?: number;
   /** 上游该关键字总数据量合计（各源 total 相加，单选即该源总数） */
   upstreamTotal?: number;
+  /** 上游搜索每页条数（单选即该源 limit），前端算总页数与直达抓取用 */
+  upstreamPageSize?: number;
 }
 
 /** /api/home：当前所选采集站的首页动态内容（最新更新 + 分类分区） */
@@ -168,7 +172,7 @@ export interface HomeResponse {
 /** /api/search?stream=1 的 NDJSON 事件：逐源推送 + 最终聚合 */
 export type SearchStreamEvent =
   | ({ type: 'source' } & SourceSearchOutcome)
-  | { type: 'done'; list: SearchResultItem[]; failures: SearchResponse['failures']; hasMore?: boolean; nextStartPage?: number; upstreamTotal?: number };
+  | { type: 'done'; list: SearchResultItem[]; failures: SearchResponse['failures']; hasMore?: boolean; nextStartPage?: number; upstreamTotal?: number; upstreamPageSize?: number };
 
 export interface DoubanResponse {
   items: DoubanItem[];
