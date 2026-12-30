@@ -173,7 +173,6 @@ export function SourceHome({
         {categories.map((cat) =>
           chip(cat.name, path[0]?.id === cat.id && path[0]?.kind === cat.kind, () => selectPath([cat]), `${cat.kind ?? 'vod'}:${cat.id}`)
         )}
-        <span className="ml-1 text-xs text-faint">{source.name}</span>
       </div>
       {path.map((node, level) =>
         (node.children?.length ?? 0) > 0 ? (
