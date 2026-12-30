@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
@@ -30,11 +30,48 @@ export function SourceHome({
   const [path, setPath] = useState<HomeCategory[]>([]);
   const [page, setPage] = useState(1);
   const [artItem, setArtItem] = useState<SearchResultItem | null>(null);
-  // 切换所选源后回到默认标签（最新更新）第 1 页
+  // 首页状态保持：分类/页码/滚动位置存 sessionStorage，点开视频返回时恢复原分类而不是跳回最新更新。
+  // 按源+黄色过滤分开存，切换源时恢复该源上次状态（无记录才默认最新更新第 1 页）。
+  const stateKey = `sandrass-home-state:${source.key}|${source.url}|${yellowFilter ? 1 : 0}`;
+  const restoredKeyRef = useRef<string | null>(null);
+  const pendingScrollRef = useRef<number | null>(null);
   useEffect(() => {
-    setPath([]);
-    setPage(1);
-  }, [source.key, source.url]);
+    let saved: { path?: HomeCategory[]; page?: number; scrollY?: number } | null = null;
+    try {
+      const raw = sessionStorage.getItem(stateKey);
+      if (raw) saved = JSON.parse(raw);
+    } catch { /* 忽略损坏记录 */ }
+    setPath(Array.isArray(saved?.path) ? saved.path : []);
+    setPage(typeof saved?.page === 'number' && saved.page > 0 ? saved.page : 1);
+    pendingScrollRef.current = typeof saved?.scrollY === 'number' && saved.scrollY > 0 ? saved.scrollY : null;
+    restoredKeyRef.current = stateKey;
+  }, [stateKey]);
+  const saveState = (nextPath: HomeCategory[], nextPage: number, scrollY = window.scrollY) => {
+    try {
+      sessionStorage.setItem(stateKey, JSON.stringify({ path: nextPath, page: nextPage, scrollY }));
+    } catch { /* 存储不可用时静默 */ }
+  };
+  useEffect(() => {
+    if (restoredKeyRef.current !== stateKey) return;
+    saveState(path, page);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, page, stateKey]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onScroll = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (restoredKeyRef.current === stateKey) saveState(path, page);
+      }, 200);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, page, stateKey]);
   const query = useQuery({
     queryKey: ['source-home', source.key, source.url, yellowFilter],
     queryFn: ({ signal }) => api.home(source, yellowFilter, signal),
@@ -61,6 +98,12 @@ export function SourceHome({
   const pageCount = pagedSection?.pageCount ?? 1;
   const contentPending = (activeKey !== 'latest' || page > 1) && pageQuery.isPending;
   const contentError = (activeKey !== 'latest' || page > 1) && pageQuery.isError;
+  useEffect(() => {
+    if (pendingScrollRef.current == null || contentPending || displayItems.length === 0) return;
+    const y = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  }, [contentPending, displayItems.length]);
 
   const selectPath = (next: HomeCategory[]) => { setPath(next); setPage(1); };
   const chip = (label: string, selected: boolean, onClick: () => void, key = label) => (
@@ -158,9 +201,11 @@ export function SourceHome({
               <PosterCard
                 key={`${item.sourceKey}_${item.vodId}`}
                 item={item}
-                onClick={() =>
-                  item.kind === 'art' || item.vodId.startsWith('art:') ? setArtItem(item) : onOpen(item)
-                }
+                onClick={() => {
+                  saveState(path, page);
+                  if (item.kind === 'art' || item.vodId.startsWith('art:')) setArtItem(item);
+                  else onOpen(item);
+                }}
               />
             ))}
           </div>
