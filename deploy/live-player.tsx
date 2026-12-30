@@ -278,14 +278,18 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     // 上一台/下一台：注册到播放器控制条（普通态与全屏均可见），未传不显示
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const controls: any[] = [];
+    // 常规顺序：上一台 / 播放暂停 / 下一台 / 音量 / 时间。
+    // ArtPlayer 内置左侧 index：playAndPause=10、volume=20、time=30；
+    // 且其 dataset.index = e.index || this.id，index:0 是假值会被自增 id 顶替，
+    // 上一台曾因此排到播放键后面、下一台(index:1)跑到最左。上一台取 5、下一台取 15。
     const channelBtnSvg = (path: string) =>
-      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="${path}"/></svg>`;
+      `<svg viewBox="0 0 24 24" fill="currentColor" style="width:20px;height:20px"><path d="${path}"/></svg>`;
     if (onPrevChannel) {
       controls.push({
         name: 'prev-channel',
         position: 'left',
-        index: 0,
-        html: channelBtnSvg('M11 19l-7-7 7-7m8 14l-7-7 7-7'),
+        index: 5,
+        html: channelBtnSvg('M6 5h2v14H6zM20 5v14L9 12z'),
         tooltip: '上一台',
         click: () => onPrevChannel(),
       });
@@ -294,8 +298,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       controls.push({
         name: 'next-channel',
         position: 'left',
-        index: 1,
-        html: channelBtnSvg('M13 5l7 7-7 7M5 5l7 7-7 7'),
+        index: 15,
+        html: channelBtnSvg('M16 5h2v14h-2zM4 5v14l11-7z'),
         tooltip: '下一台',
         click: () => onNextChannel(),
       });
