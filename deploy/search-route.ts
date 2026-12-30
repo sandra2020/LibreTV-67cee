@@ -242,7 +242,17 @@ function aggregateOutcomes(
   const hasMore = outcomes.some(
     (o) => o.ok && (o.totalPages ?? 1) > (o.fetchedThrough ?? startPage)
   );
-  const upstreamTotal = outcomes.reduce((sum, o) => sum + (o.ok ? (o.total ?? 0) : 0), 0);
+  // 上游 total 是过滤前原始数：部分源做 OR 模糊搜索（搜「Stacy cruz」森林返回 17 条，
+  // 只有 1 条同时含两词，其余被相关性过滤），直接标注会与展示数对不上。
+  // 从第 1 页起且所有成功源都已抓完全部上游页时，实际总数就是过滤后条数；
+  // 未抓完（续抓/直达切片）时无法预知过滤后总数，仍用上游 total 算总页数。
+  const fetchedAll =
+    startPage === 1 &&
+    outcomes.some((o) => o.ok) &&
+    outcomes.every((o) => !o.ok || (o.fetchedThrough ?? startPage) >= (o.totalPages ?? 1));
+  const upstreamTotal = fetchedAll
+    ? list.length
+    : outcomes.reduce((sum, o) => sum + (o.ok ? (o.total ?? 0) : 0), 0);
   const upstreamPageSize = outcomes.find((o) => o.ok && o.pageSize)?.pageSize;
   return { list, failures, hasMore, nextStartPage: startPage + maxPagesPerSource, upstreamTotal, upstreamPageSize };
 }
