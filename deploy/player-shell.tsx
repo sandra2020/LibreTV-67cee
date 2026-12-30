@@ -416,7 +416,16 @@ export function PlayerShell({
         if (override !== null) restoreOverrideRef.current = null;
         const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
-        if (saved > 10 && Number.isFinite(currentDuration) && saved < currentDuration - 2) {
+        // 接近结尾的记录视为已看完、从头播：旧守卫只排除最后 2 秒，
+        // 上次拖到/播到 99%（如 30:46/31:03）离开后，点开就直接跳到结尾附近，
+        // 看几秒就结束。剩余 ≤60 秒或进度 ≥95% 都不再续播（同集重建的
+        // override 是当前播放头，不受此限）。
+        const nearEnd =
+          override === null &&
+          Number.isFinite(currentDuration) &&
+          currentDuration > 0 &&
+          (currentDuration - saved <= 60 || saved / currentDuration >= 0.95);
+        if (saved > 10 && !nearEnd && Number.isFinite(currentDuration) && saved < currentDuration - 2) {
           if (artRef.current) artRef.current.currentTime = saved;
           prefetchAnchor = saved;
           showHint(`已从 ${formatTime(saved)} 继续播放`);
