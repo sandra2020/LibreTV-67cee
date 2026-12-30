@@ -21,8 +21,8 @@ import { SiteFooter } from '@/components/site-footer';
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
  * 搜索状态由 React Query 管理，失败源在结果区顶部以非阻塞方式展示。
  */
-/** 搜索结果单页条数（与首页分类一致：16/页，分页器右下角） */
-const RESULT_PAGE_SIZE = 16;
+/** 搜索结果单页条数（18/页，分页器顶部+右下角） */
+const RESULT_PAGE_SIZE = 18;
 
 export default function HomePage() {
   return (
@@ -232,7 +232,7 @@ function HomeContent() {
     }
   };
 
-  // 分页展示：16/页；新一次搜索重置回第 1 页
+  // 分页展示：18/页；新一次搜索重置回第 1 页
   const [resultPage, setResultPage] = useState(1);
   useEffect(() => setResultPage(1), [urlQuery, querySourceSignature, yellowFilter]);
   // 点左上角 logo 回默认主页：清搜索词与结果分页（分类状态由 SourceHome 同步重置）
