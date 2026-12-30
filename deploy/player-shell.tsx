@@ -188,6 +188,10 @@ export function PlayerShell({
   const restoreCleanupRef = useRef<(() => void) | null>(null);
   // timeupdate 续跑预取的游标：必须按集清零，否则会沿用上一集的时间戳推迟首次续跑
   const lastPrefetchEnsureRef = useRef(0);
+  // 预取限速状态：起播/卡顿时限速，缓冲攒够才解除（见 video:waiting/timeupdate）。
+  // 原逻辑 playing 立刻解除限速，预取 3 并发与播放分片抢同一条慢链路，
+  // 表现为「播两秒转圈、转完播两秒再转圈」的乒乓卡顿（滴滴长视频实测）。
+  const prefetchThrottledRef = useRef(true);
   // setupHls 可能改走代理形式，video:error 重试要用最近一次的地址
   const currentMediaUrlRef = useRef(url);
   // 本集的恢复策略实例：跨直连/代理两级重建共享计数
@@ -616,6 +620,8 @@ export function PlayerShell({
     videoErrorRetryUsedRef.current = false;
     restoredRef.current = false;
     lastPrefetchEnsureRef.current = 0;
+    prefetchThrottledRef.current = true;
+    getVideoPrefetcher().setThrottled(true);
     // 跳过片段按集重置：上一集已处理过不意味新一集也处理过
     handledSegmentsRef.current.clear();
     suppressedAutoRef.current.clear();
@@ -845,6 +851,23 @@ export function PlayerShell({
         lastSave = now;
         propsRef.current.onTimeUpdate?.(art.currentTime, art.duration);
       }
+      // 缓冲攒够 15s 才解除预取限速：慢源下先保播放，预取只用富余带宽
+      if (prefetchThrottledRef.current) {
+        const v = art.video;
+        let ahead = 0;
+        try {
+          for (let i = 0; i < v.buffered.length; i++) {
+            if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) > v.currentTime) {
+              ahead = v.buffered.end(i) - v.currentTime;
+              break;
+            }
+          }
+        } catch { /* buffered 读取失败时保持限速，下个 timeupdate 再试 */ }
+        if (ahead >= 15) {
+          prefetchThrottledRef.current = false;
+          getVideoPrefetcher().setThrottled(false);
+        }
+      }
       // 每 30s 续跑一次前向预取窗口（ensure 幂等，窗口未覆盖足够余量才会重建）
       if (now - lastPrefetchEnsureRef.current > 30_000) {
         lastPrefetchEnsureRef.current = now;
@@ -918,15 +941,18 @@ export function PlayerShell({
       if (!endedRef.current) propsRef.current.onPause?.(art.currentTime, art.duration);
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
       // waiting 触发的限速在此解除，否则黄金窗口会被 500ms 轮询冻结
+      prefetchThrottledRef.current = false;
       getVideoPrefetcher().setThrottled(false);
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime, 0);
     });
     art.on('video:waiting', () => {
-      // 卡顿：预取临时让出带宽给播放
+      // 卡顿：预取让出带宽给播放，直到缓冲攒够 15s（timeupdate 里解除），
+      // 不能 playing 一触发就解除，否则预取立刻抢回带宽、两秒后再卡。
+      prefetchThrottledRef.current = true;
       getVideoPrefetcher().setThrottled(true);
     });
     art.on('video:playing', () => {
-      getVideoPrefetcher().setThrottled(false);
+      // 不立即解除预取限速：等缓冲健康（见 timeupdate 的 ahead>=15 判断）
     });
     art.on('video:ended', () => {
       // finishBySkip 已经手动走过结束链路：这里不能重复触发 onEnded
