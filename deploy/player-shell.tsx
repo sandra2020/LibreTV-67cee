@@ -690,11 +690,13 @@ export function PlayerShell({
       theme: '#2563eb',
       lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
       moreVideoAttr: { crossOrigin: 'anonymous', playsInline: true },
-      // 上/下集放在播放键右侧：换集是看剧最高频的动作，不该让用户滚回页面下方找按钮
+      // 常规顺序：上一集 / 播放暂停 / 下一集 / 音量 / 时间，与直播播放器对齐。
+      // ArtPlayer 内置左侧 index：playAndPause=10、volume=20、time=30，
+      // 故上一集取 5、下一集取 15（index:0 是假值会被自增 id 顶替，不能用）。
       controls: [
         {
           name: 'prev-episode',
-          index: 11,
+          index: 5,
           position: 'left',
           html: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/></svg>',
           tooltip: '上一集 (Alt+←)',
@@ -704,7 +706,7 @@ export function PlayerShell({
         },
         {
           name: 'next-episode',
-          index: 12,
+          index: 15,
           position: 'left',
           html: '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>',
           tooltip: '下一集 (Alt+→)',
