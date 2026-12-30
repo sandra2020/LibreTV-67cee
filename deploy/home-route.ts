@@ -74,6 +74,63 @@ function pageCountOf(data: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
 }
 
+interface CmsPage {
+  groups: TimedItem[];
+  pageCount: number;
+  /** 上游原始列表条数（解析可能丢条目，偏移计算必须按原始条数） */
+  rawCount: number;
+  /** 上游声明的每页条数（limit 字段），无则 0 */
+  limit: number;
+  total: number;
+}
+
+function toCmsPage(data: unknown, source: SourceConfig): CmsPage {
+  const rawList = (data as { list?: unknown }).list;
+  const limit = Number((data as { limit?: unknown }).limit);
+  const total = Number((data as { total?: unknown }).total);
+  return {
+    groups: toTimedItems(data, source),
+    pageCount: pageCountOf(data),
+    rawCount: Array.isArray(rawList) ? rawList.length : 0,
+    limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0,
+    total: Number.isFinite(total) && total > 0 ? Math.floor(total) : 0,
+  };
+}
+
+/**
+ * 按本站每页 16 条取第 page 页，跨上游页补齐。
+ * 有些采集站上游每页只有 10 条，只取一页再 slice(0,16) 只能出 10 条；
+ * 这里先探上游页大小，再按偏移 (page-1)*16 定位起始上游页，连续取页拼满 16 条，
+ * 总页数也按 16 条/页重算（优先用上游 total）。
+ */
+async function fetchPagedItems(
+  fetchPage: (pg: number) => Promise<CmsPage>,
+  page: number
+): Promise<{ groups: TimedItem[]; pageCount: number }> {
+  const first = await fetchPage(1);
+  const pageSize = first.limit || first.rawCount;
+  if (pageSize <= 0) return { groups: [], pageCount: 1 };
+  const uiPageCount = Math.max(
+    1,
+    Math.ceil((first.total || first.pageCount * pageSize) / SECTION_ITEM_LIMIT)
+  );
+  const offset = (page - 1) * SECTION_ITEM_LIMIT;
+  const startPg = Math.floor(offset / pageSize) + 1;
+  const startIdx = offset % pageSize;
+  const collected: TimedItem[] = [];
+  // 解析丢条目时 groups 与 rawCount 不等，偏移按 rawCount 推进、条目按 groups 收集，
+  // 首个上游页需跳过的条目数按比例近似（正常源两者相等，精确跳过）
+  let skip = startIdx;
+  for (let pg = startPg; pg <= first.pageCount && collected.length < SECTION_ITEM_LIMIT; pg++) {
+    const data = pg === 1 ? first : await fetchPage(pg);
+    const rows = skip > 0 ? data.groups.slice(Math.min(skip, data.groups.length)) : data.groups;
+    skip = 0;
+    collected.push(...rows);
+    if (data.rawCount < pageSize) break; // 已是上游末页
+  }
+  return { groups: collected.slice(0, SECTION_ITEM_LIMIT), pageCount: uiPageCount };
+}
+
 function buildCategoryTree(classes: CmsClass[], filterAdult: boolean, kind: 'vod' | 'art' = 'vod'): HomeCategory[] {
   const visible = classes.filter((c) => !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)));
   const byId = new Map<number, HomeCategory>();
@@ -115,8 +172,10 @@ async function fetchCategorySection(
   const results = await Promise.all(
     typeIds.map(async (tid) => {
       try {
-        const data = await fetchCms(base, `ac=detail&t=${tid}&pg=${page}`);
-        return { groups: toTimedItems(data, source), pageCount: pageCountOf(data) };
+        return await fetchPagedItems(
+          async (pg) => toCmsPage(await fetchCms(base, `ac=detail&t=${tid}&pg=${pg}`), source),
+          page
+        );
       } catch {
         return { groups: [] as TimedItem[], pageCount: 1 };
       }
@@ -125,7 +184,7 @@ async function fetchCategorySection(
   const items = filterAdultResults(
     mergeLatest(results.map((r) => r.groups), SECTION_ITEM_LIMIT),
     filterAdult
-  );
+  ).slice(0, SECTION_ITEM_LIMIT);
   if (items.length === 0 && page === 1) return null;
   return {
     key: `cat:${cat.type_id}`,
@@ -193,12 +252,15 @@ async function handlePost(req: Request) {
     if (sectionKey) {
       let section: HomeSection | null = null;
       if (sectionKey === 'latest') {
-        const data = await fetchCms(base, `ac=detail&pg=${page}`);
+        const paged = await fetchPagedItems(
+          async (pg) => toCmsPage(await fetchCms(base, `ac=detail&pg=${pg}`), source),
+          page
+        );
         const items = filterAdultResults(
-          mergeLatest([toTimedItems(data, source)], SECTION_ITEM_LIMIT),
+          mergeLatest([paged.groups], SECTION_ITEM_LIMIT),
           filterAdult
         );
-        section = { key: 'latest', title: '最新更新', items, page, pageCount: pageCountOf(data) };
+        section = { key: 'latest', title: '最新更新', items, page, pageCount: paged.pageCount };
       } else if (sectionKey.startsWith('cat:')) {
         const catId = Number(sectionKey.slice(4));
         const classes = parseClasses(await fetchCms(base, 'ac=list&pg=1'));
@@ -249,11 +311,15 @@ async function handlePost(req: Request) {
     }
 
     const sections: HomeSection[] = [];
+    const latestPaged = await fetchPagedItems(async (pg) => {
+      if (pg === 1) return toCmsPage(latestData, source);
+      return toCmsPage(await fetchCms(base, `ac=detail&pg=${pg}`), source);
+    }, 1);
     const latest = filterAdultResults(
-      mergeLatest([toTimedItems(latestData, source)], SECTION_ITEM_LIMIT),
+      mergeLatest([latestPaged.groups], SECTION_ITEM_LIMIT),
       filterAdult
     );
-    sections.push({ key: 'latest', title: '最新更新', items: latest, page: 1, pageCount: pageCountOf(latestData) });
+    sections.push({ key: 'latest', title: '最新更新', items: latest, page: 1, pageCount: latestPaged.pageCount });
 
     if (latest.length === 0 && categories.length === 0) {
       return NextResponse.json({ error: '该源暂无可展示内容' }, { status: 502 });
