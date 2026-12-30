@@ -222,7 +222,7 @@ function stripMarkedAdGroups(m3u8Content: string): string {
       drop[i] = true;
       for (let k = i + 1; k < j; k++) {
         const t = lines[k].trim();
-        if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP')) continue;
+        if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
         drop[k] = true;
       }
     }
@@ -302,7 +302,7 @@ function stripInterstitialAdGroups(m3u8Content: string): string {
     drop[g.discLine] = true;
     for (let i = g.start; i < g.end; i++) {
       const t = lines[i].trim();
-      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP')) continue;
+      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
       drop[i] = true;
     }
   }
@@ -397,7 +397,7 @@ function stripForeignDirAdGroups(m3u8Content: string): string {
     if (g.discLine >= 0) drop[g.discLine] = true;
     for (let i = g.start; i < g.end; i++) {
       const t = lines[i].trim();
-      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP')) continue;
+      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
       // 片头广告组与播放列表头同组（首个 DISCONTINUITY 之前）：头标签必须保留，
       // 否则剔除后缺 #EXTM3U / TARGETDURATION，hls.js 报 levelParsingError
       // （杏吧实测：异目录片头广告 9 片与列表头同组，整组删除把头一起删掉）。
@@ -453,6 +453,11 @@ export function stripAdGroups(m3u8Content: string): string {
       (/^#EXT-X-TARGETDURATION:/m.test(sanitized) && !/^#EXT-X-TARGETDURATION:/m.test(out));
     if (lostHeader || !hasSegment) {
       return sanitized;
+    }
+    // 尾广告组与 ENDLIST 同组时曾被整组删掉 ENDLIST（Hsck/奥斯卡实测）：
+    // 无 ENDLIST 会被 hls.js 当直播，duration=Infinity、黑屏转圈。丢了就补回。
+    if (/^#EXT-X-ENDLIST\s*$/m.test(sanitized) && !/^#EXT-X-ENDLIST\s*$/m.test(out)) {
+      return out.replace(/\s*$/, '') + '\n#EXT-X-ENDLIST\n';
     }
   }
   return out;
