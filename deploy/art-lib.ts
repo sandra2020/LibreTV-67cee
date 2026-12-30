@@ -20,7 +20,8 @@ const MAX_SUBCATEGORIES = 3;
 
 /** 由 vod 接口地址推导 art 接口地址；兼容尾斜杠与 /from/xxx、/at/json 等后缀 */
 export function artBaseOf(sourceUrl: string): string | null {
-  const base = sourceUrl.replace(/\/+$/, '');
+  // 同 home-route：剥掉 ?ac=list 等已有查询串再推导 art 地址
+  const base = sourceUrl.split(/[?#]/)[0].replace(/\/+$/, '');
   const m = base.match(/^(.*\/provide)\/vod((?:\/(?:from|at)\/[^/?#]+)*)$/);
   if (m) return `${m[1]}/art${m[2]}`;
   // 兜底：地址以 /vod 结尾的非标准写法

@@ -28,6 +28,12 @@ cp deploy/about-page.tsx /tmp/libretv-build/src/app/about/page.tsx
 cp deploy/favicon.svg /tmp/libretv-build/public/favicon.svg
 mkdir -p /tmp/libretv-build/src/app/api/home
 cp deploy/home-route.ts /tmp/libretv-build/src/app/api/home/route.ts
+mkdir -p /tmp/libretv-build/src/app/api/search
+cp deploy/search-route.ts /tmp/libretv-build/src/app/api/search/route.ts
+mkdir -p /tmp/libretv-build/src/app/api/detail
+cp deploy/detail-route.ts /tmp/libretv-build/src/app/api/detail/route.ts
+mkdir -p /tmp/libretv-build/src/app/api/source/test
+cp deploy/source-test-route.ts /tmp/libretv-build/src/app/api/source/test/route.ts
 cp deploy/art-lib.ts /tmp/libretv-build/src/lib/art-lib.ts
 mkdir -p /tmp/libretv-build/src/app/api/art-detail
 cp deploy/art-detail-route.ts /tmp/libretv-build/src/app/api/art-detail/route.ts

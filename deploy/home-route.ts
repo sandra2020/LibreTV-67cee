@@ -21,6 +21,13 @@ const SECTION_ITEM_LIMIT = 16;
 const MAX_SUBCATEGORIES = 3;
 /** 一级分类展示优先级（名称包含匹配） */
 const CATEGORY_PRIORITY = ['电影', '连续剧', '电视剧', '综艺', '动漫'];
+
+/** 源地址常被整段复制为 .../provide/vod/?ac=list；拼接 ?ac=detail 前必须剥掉已有查询串，
+ * 否则上游只认第一个 ac=list，返回无封面/无播放地址的列表模式（如奥斯卡资源）。 */
+function cleanCmsBase(url: string): string {
+  return url.split(/[?#]/)[0].replace(/\/+$/, '');
+}
+
 const ADULT_CATEGORY_RE = /伦理|福利|成人|写真|情色|激情|小说|美图|情事|自拍|偷拍|丝袜|美腿/;
 
 interface TimedItem {
@@ -168,7 +175,7 @@ async function handlePost(req: Request) {
     return NextResponse.json({ error: '无效的源地址' }, { status: 400 });
   }
   const filterAdult = body.filterAdult !== false;
-  const base = source.url.replace(/\/+$/, '');
+  const base = cleanCmsBase(source.url);
 
   const sectionKey = typeof body.section === 'string' ? body.section : '';
   const page = Math.min(10000, Math.max(1, Math.floor(Number(body.page) || 1)));
