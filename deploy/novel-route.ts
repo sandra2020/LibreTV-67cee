@@ -103,8 +103,9 @@ async function loadCollection(url: string): Promise<LegadoSource[]> {
           const core = JSON.stringify([src.searchUrl, src.ruleSearch, src.ruleBookInfo, src.ruleToc, src.ruleContent]);
           if (core.includes('@js:') || core.includes('<js>')) return false;
           if (core.replace(/\{\{(key|page)\}\}/g, '').includes('{{')) return false;
-          if (seen.has(src.bookSourceName)) return false;
-          seen.add(src.bookSourceName);
+          const name = src.bookSourceName ?? '';
+          if (seen.has(name)) return false;
+          seen.add(name);
           return true;
         })
         .map((src) => ({
