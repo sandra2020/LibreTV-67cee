@@ -186,11 +186,13 @@ function looksLikeAdUrl(line: string): boolean {
 }
 
 /**
- * 按 URL 特征剔除任意位置的 DISCONTINUITY 广告段（片头/中插均覆盖）。
+ * 按 URL 特征剔除任意位置的广告段（片头/中插/片尾均覆盖）。
  * 保守判定：段内**全部分片**都命中广告 URL 特征才整段剔除——只要混入一个
- * 正片分片就放过，避免按时长猜测带来的误伤（正常分段与中插广告时长重叠）。
- * 剔除时保留段前那个 DISCONTINUITY 作正片分段边界，因此不会出现双标记；
- * 段内 EXT-X-KEY / EXT-X-MAP 与片头逻辑同理保留。
+ * 正片分片就放过，避免按时长猜测带来的误伤（正常分段与中插广告时长重叠）；
+ * 且删后必须仍有分片保留（整表都在 /ad/ 目录时不动）。
+ * 片头组（首个 DISCONTINUITY 之前）同样覆盖：小鸡仔资源实测片头 11 片/20s
+ * 广告在 /mov/AD/ 目录、正片仅占 69% 未达异目录规则 70% 门槛而漏删。
+ * 段内 EXT-X-KEY / EXT-X-MAP 与播放列表头保留，与其他规则同理。
  */
 function stripMarkedAdGroups(m3u8Content: string): string {
   if (!m3u8Content) return '';
@@ -201,32 +203,41 @@ function stripMarkedAdGroups(m3u8Content: string): string {
     return t !== '' && !t.startsWith('#');
   };
 
+  const groups = scanGroups(lines, isDisc, isSegment);
+  const totalSegs = groups.reduce((n, g) => n + g.count, 0);
   const drop = new Array<boolean>(lines.length).fill(false);
-  let i = 0;
-  while (i < lines.length) {
-    if (!isDisc(lines[i])) {
-      i += 1;
-      continue;
-    }
-    let j = i + 1;
-    let count = 0;
+  let droppedSegs = 0;
+  for (const g of groups) {
+    if (g.count === 0) continue;
     let allAd = true;
-    while (j < lines.length && !isDisc(lines[j])) {
-      if (isSegment(lines[j])) {
-        count += 1;
-        if (!looksLikeAdUrl(lines[j])) allAd = false;
+    for (let i = g.start; i < g.end; i++) {
+      if (isSegment(lines[i]) && !looksLikeAdUrl(lines[i])) {
+        allAd = false;
+        break;
       }
-      j += 1;
     }
-    if (count > 0 && allAd) {
+    if (!allAd) continue;
+    if (totalSegs - droppedSegs - g.count <= 0) continue;
+    droppedSegs += g.count;
+    if (g.discLine >= 0) drop[g.discLine] = true;
+    for (let i = g.start; i < g.end; i++) {
+      const t = lines[i].trim();
+      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
+      if (
+        g.discLine < 0 &&
+        (t === '#EXTM3U' ||
+          t.startsWith('#EXT-X-VERSION') ||
+          t.startsWith('#EXT-X-TARGETDURATION') ||
+          t.startsWith('#EXT-X-PLAYLIST-TYPE') ||
+          t.startsWith('#EXT-X-MEDIA-SEQUENCE') ||
+          t.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE') ||
+          t.startsWith('#EXT-X-INDEPENDENT-SEGMENTS') ||
+          t.startsWith('#EXT-X-START'))
+      ) {
+        continue;
+      }
       drop[i] = true;
-      for (let k = i + 1; k < j; k++) {
-        const t = lines[k].trim();
-        if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
-        drop[k] = true;
-      }
     }
-    i = j;
   }
   if (!drop.some(Boolean)) return m3u8Content;
   return lines.filter((_, idx) => !drop[idx]).join('\n');
