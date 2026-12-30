@@ -147,6 +147,8 @@ export function PlayerShell({
   const [hint, setHint] = useState('');
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
+  // iOS Safari 拦截有声自动播放时静音起播，画面先动起来，声音等用户点按恢复
+  const [mutedAutoplay, setMutedAutoplay] = useState(false);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 始终持有最新 props/回调，避免重建播放器
@@ -364,6 +366,26 @@ export function PlayerShell({
     propsRef.current.onEnded?.();
   };
 
+  /**
+   * 点开即播：先尝试有声播放（桌面/已授权环境直接出声）；
+   * iOS Safari 等拦截有声自动播放（NotAllowedError）时降级静音起播，
+   * 画面立刻动起来，并显示「恢复声音」按钮等用户点按——点按即用户手势，
+   * 解除静音后声音恢复。不能只靠 ArtPlayer 的 autoplay:true：被拦后它
+   * 只会停在大播放键上等手动点击。
+   */
+  const attemptAutoplay = (video: HTMLVideoElement) => {
+    if (!video.paused) return;
+    const result = video.play() as Promise<void> | undefined;
+    result?.catch((err: unknown) => {
+      const name = (err as { name?: string } | null)?.name;
+      if (name !== 'NotAllowedError' || video.muted) return;
+      video.muted = true;
+      setMutedAutoplay(true);
+      showHint('已静音自动播放，点按按钮恢复声音');
+      attemptAutoplay(video);
+    });
+  };
+
   /** mp4/webm 等直链交给原生 video，不经过 hls.js（直播播放器已有同样分支） */
   const isNativeMediaUrl = (url: string): boolean =>
     /\.(mp4|m4v|mov|webm|ogv|ogg)(?:[?#]|$)/i.test(url.split(/[?#]/, 1)[0]);
@@ -374,7 +396,12 @@ export function PlayerShell({
     restoreCleanupRef.current = null;
     let restoreInFlight = false;
     const restoreAndStart = async () => {
-      if (restoredRef.current || restoreInFlight) return;
+      if (restoreInFlight) return;
+      if (restoredRef.current) {
+        // 进度已恢复但还没真正播起来（自动播放被拦/数据未到）：后续 canplay 再试
+        if (!playbackStartedRef.current) attemptAutoplay(video);
+        return;
+      }
 
       // MANIFEST_PARSED 早于 loadedmetadata 的 HLS 源很常见；没有有效时长时
       // 先不消费 restoredRef，等 loadedmetadata/durationchange 后再重试。
@@ -398,7 +425,7 @@ export function PlayerShell({
         restoreCleanupRef.current?.();
         restoreCleanupRef.current = null;
         if (!isNativeMediaUrl(mediaUrl)) ensurePrefetch(mediaUrl, prefetchAnchor);
-        video.play().catch(() => {});
+        attemptAutoplay(video);
       } catch {
         // IndexedDB 读取失败时不阻塞播放，后续事件仍可再次尝试恢复。
       } finally {
@@ -441,7 +468,7 @@ export function PlayerShell({
     if (isNativeMediaUrl(mediaUrl)) {
       video.src = mediaUrl;
       video.load();
-      video.play().catch(() => {});
+      attemptAutoplay(video);
       return;
     }
 
@@ -754,6 +781,10 @@ export function PlayerShell({
       } catch { /* 忽略 */ }
     });
 
+    // 用户从控制栏自行解除静音时，收起「恢复声音」按钮
+    art.on('video:volumechange', () => {
+      if (art.video && !art.video.muted) setMutedAutoplay(false);
+    });
     art.on('video:playing', () => {
       playbackStartedRef.current = true;
       setShowPoster(false);
@@ -1203,6 +1234,24 @@ export function PlayerShell({
             </button>
           )}
         </div>
+      )}
+      {mutedAutoplay && !error && (
+        <button
+          type="button"
+          className="absolute bottom-16 left-3 z-20 rounded-full bg-black/70 px-4 py-2 text-sm text-white transition-colors hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          onClick={() => {
+            const video = artRef.current?.video as HTMLVideoElement | undefined;
+            if (video) {
+              video.muted = false;
+              if (video.volume === 0) video.volume = 0.8;
+              if (video.paused) video.play().catch(() => {});
+            }
+            try { if (artRef.current) artRef.current.muted = false; } catch { /* 忽略 */ }
+            setMutedAutoplay(false);
+          }}
+        >
+          🔇 点击恢复声音
+        </button>
       )}
       {autoplayNext && !error && (
         <div className="absolute bottom-16 right-3 text-[10px] text-muted bg-black/50 px-2 py-0.5 rounded pointer-events-none">
