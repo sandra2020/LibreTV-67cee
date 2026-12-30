@@ -44,7 +44,21 @@ const URI_ATTR_TAGS = ['#EXT-X-KEY', '#EXT-X-MAP', '#EXT-X-MEDIA:', '#EXT-X-I-FR
  * 空值不符合 HLS 属性语法，严格解析器可能整表拒绝；删掉该属性不影响选档。
  */
 export function sanitizeM3u8(content: string): string {
-  return content.replace(/,RESOLUTION=(?=,|\s*$)/gm, '').replace(/RESOLUTION=,/g, '');
+  // 空值属性（RESOLUTION= / BANDWIDTH= / CODECS="" 等）不符合 HLS 属性语法，
+  // 严格解析器可能整表拒绝；逐行只处理标签行，删掉空属性不影响选档/播放。
+  return content
+    .split('\n')
+    .map((line) => {
+      if (!line.startsWith('#EXT-X-STREAM-INF') && !line.startsWith('#EXT-X-I-FRAME-STREAM-INF')) {
+        return line;
+      }
+      return line
+        .replace(/,([A-Z0-9-]+)=(?=,|$)/g, '')
+        .replace(/,([A-Z0-9-]+)=""(?=,|$)/g, '')
+        .replace(/^#EXT-X-(I-FRAME-)?STREAM-INF:([A-Z0-9-]+)=,/g, '#EXT-X-$1STREAM-INF:')
+        .replace(/^#EXT-X-(I-FRAME-)?STREAM-INF:([A-Z0-9-]+)=""(?=,|$)/g, '#EXT-X-$1STREAM-INF:');
+    })
+    .join('\n');
 }
 
 /** 将 m3u8 中的地址改写为经过本站代理的地址（分片/key/map 同样改写）。
@@ -362,7 +376,10 @@ function stripForeignDirAdGroups(m3u8Content: string): string {
       mainCount = c;
     }
   }
-  if (!mainDir || mainCount / total < 0.7) return m3u8Content;
+  // 主目录可以是空串：杏吧旧条目（ppvod 注入式）正片分片是裸文件名（相对子列表
+  // 所在目录），广告组却在异目录绝对路径下。空串同样是明确主目录，不能因此跳过，
+  // 否则直连路径片头广告删不掉（代理重写后分片变全路径反而能删，两条路径不一致）。
+  if (mainCount / total < 0.7) return m3u8Content;
 
   const groups = scanGroups(lines, isDisc, isSegment);
   if (groups.length < 2) return m3u8Content;
@@ -414,9 +431,29 @@ function stripForeignDirAdGroups(m3u8Content: string): string {
  */
 export function stripAdGroups(m3u8Content: string): string {
   if (!m3u8Content) return '';
-  return stripLeadingDisc(
+  const sanitized = sanitizeM3u8(m3u8Content);
+  const out = stripLeadingDisc(
     stripLeadAdGroup(
-      stripInterstitialAdGroups(stripMarkedAdGroups(stripForeignDirAdGroups(sanitizeM3u8(m3u8Content))))
+      stripInterstitialAdGroups(stripMarkedAdGroups(stripForeignDirAdGroups(sanitized)))
     )
   );
+  // 不变式兜底：广告过滤绝不能把合法播放列表改成不可解析的列表。
+  // 输入是媒体列表（有 EXTINF）时，输出必须仍有 #EXTM3U 头、TARGETDURATION
+  // 与至少一个分片；任一不满足说明某条启发式误删了结构，整表回退未过滤版
+  // （带广告能播，好过 levelParsingError 播不了）。杏吧片头广告与列表头同组
+  // 时曾整组删头触发此错误，单点修复之外再加这层总闸。
+  const isMediaPlaylist = /^#EXTINF:/m.test(sanitized);
+  if (isMediaPlaylist) {
+    const hasSegment = out.split('\n').some((l) => {
+      const t = l.trim();
+      return t !== '' && !t.startsWith('#');
+    });
+    const lostHeader =
+      (sanitized.startsWith('#EXTM3U') && !out.startsWith('#EXTM3U')) ||
+      (/^#EXT-X-TARGETDURATION:/m.test(sanitized) && !/^#EXT-X-TARGETDURATION:/m.test(out));
+    if (lostHeader || !hasSegment) {
+      return sanitized;
+    }
+  }
+  return out;
 }

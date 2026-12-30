@@ -17,6 +17,7 @@ cp deploy/header.tsx /tmp/libretv-build/src/components/header.tsx
 cp deploy/source-manager.tsx /tmp/libretv-build/src/components/source-manager.tsx
 cp deploy/live-source-manager.tsx /tmp/libretv-build/src/components/live-source-manager.tsx
 cp deploy/live-player.tsx /tmp/libretv-build/src/components/live-player.tsx
+cp deploy/player-shell.tsx /tmp/libretv-build/src/components/player-shell.tsx
 cp deploy/music-source-manager.tsx /tmp/libretv-build/src/components/music-source-manager.tsx
 cp deploy/lx-runner.ts /tmp/libretv-build/src/lib/lx-runner.ts
 cp deploy/book-source-manager.tsx /tmp/libretv-build/src/components/book-source-manager.tsx
