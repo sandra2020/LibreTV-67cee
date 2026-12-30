@@ -16,7 +16,6 @@ const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) =
   ),
 });
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
-import { SwitchSourceModal } from '@/components/switch-source';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
 import {
   endingTailSeconds,
@@ -70,7 +69,6 @@ function WatchContent() {
   const indexParam = parseInt(searchParams.get('index') || '0', 10) || 0;
 
   const [reversed, setReversed] = useState(false);
-  const [switchOpen, setSwitchOpen] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
@@ -327,9 +325,6 @@ function WatchContent() {
               <span className="hidden sm:inline">下载本集</span>
               <span className="sr-only sm:hidden">下载本集</span>
             </button>
-            <button className="btn-ghost btn-sm" onClick={() => setSwitchOpen(true)}>
-              切换资源
-            </button>
           </div>
         </div>
       </header>
@@ -502,16 +497,6 @@ function WatchContent() {
           </aside>
         </div>
       </main>
-
-      {switchOpen && (
-        <SwitchSourceModal
-          currentTitle={videoTitle}
-          currentSourceKey={sourceKey}
-          currentVodId={vodId}
-          currentIndex={currentIndex}
-          onClose={() => setSwitchOpen(false)}
-        />
-      )}
     </div>
   );
 }
