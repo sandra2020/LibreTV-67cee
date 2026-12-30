@@ -6,13 +6,12 @@ import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { SourceHome } from '@/components/source-home';
-import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
-import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { buildWatchUrl, cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
@@ -47,7 +46,17 @@ function HomeContent() {
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
   const [input, setInput] = useState(urlQuery);
-  const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
+  // 点封面直达播放页（不再弹详情中间弹窗）；多集从第一集播，播放页内可切集
+  const openDirect = (item: SearchResultItem) =>
+    router.push(
+      buildWatchUrl({
+        sourceKey: item.sourceKey,
+        vodId: item.vodId,
+        index: 0,
+        title: item.name,
+        sourceUrl: item.sourceUrl,
+      })
+    );
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
   const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -351,7 +360,7 @@ function HomeContent() {
                       key={group.key}
                       group={group}
                       sources={querySources}
-                      onOpen={(item) => setDetailItem(item)}
+                      onOpen={openDirect}
                     />
                   ))}
                 </div>
@@ -386,7 +395,7 @@ function HomeContent() {
             {querySources[0] ? (
               <SourceHome
                 source={querySources[0]}
-                onOpen={(item) => setDetailItem(item)}
+                onOpen={openDirect}
                 fallback={
                   <RecommendSection
                     onPick={(title) => {
@@ -413,7 +422,6 @@ function HomeContent() {
 
       <SiteFooter />
 
-      <DetailModal item={detailItem} onClose={() => setDetailItem(null)} />
     </div>
   );
 }
