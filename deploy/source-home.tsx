@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
@@ -8,6 +8,7 @@ import { compactRemarks } from '@/lib/remarks';
 import type { HomeCategory, SearchResultItem, SourceConfig } from '@/lib/types';
 import { SmartImage } from './smart-image';
 import { EmptyState } from './states';
+import { buildWatchUrl } from '@/lib/utils';
 
 /**
  * 首页动态内容：按当前所选采集站接口展示最新更新与分类分区。
@@ -197,17 +198,48 @@ export function SourceHome({
           <div className="text-center text-sm text-faint py-8">该分类暂无内容</div>
         ) : (
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-            {displayItems.map((item) => (
-              <PosterCard
-                key={`${item.sourceKey}_${item.vodId}`}
-                item={item}
-                onClick={() => {
-                  saveState(path, page);
-                  if (item.kind === 'art' || item.vodId.startsWith('art:')) setArtItem(item);
-                  else onOpen(item);
-                }}
-              />
-            ))}
+            {displayItems.map((item) => {
+              // vodId/sourceKey 做类型兜底：个别源/旧缓存里可能是数字或缺失，
+              // 直接 .startsWith 会抛错导致整张卡点不动；缺失时回退当前源
+              const vodId = String(item.vodId ?? '');
+              const isArt = item.kind === 'art' || vodId.startsWith('art:');
+              const href = isArt
+                ? undefined
+                : buildWatchUrl({
+                    sourceKey: item.sourceKey || source.key,
+                    vodId,
+                    index: 0,
+                    title: item.name,
+                    sourceUrl: item.sourceUrl || source.url,
+                  });
+              return (
+                <PosterCard
+                  key={`${item.sourceKey || source.key}_${vodId}`}
+                  item={item}
+                  href={href}
+                  onClick={(e) => {
+                    saveState(path, page);
+                    if (isArt) {
+                      e.preventDefault();
+                      setArtItem(item);
+                      return;
+                    }
+                    if (!vodId) {
+                      e.preventDefault();
+                      return;
+                    }
+                    // 优先 SPA 跳转；router 异常时不拦截，让 <a href> 兜底整页跳转，
+                    // 避免 iOS 上点击毫无反应
+                    try {
+                      e.preventDefault();
+                      onOpen({ ...item, vodId, sourceKey: item.sourceKey || source.key, sourceUrl: item.sourceUrl || source.url });
+                    } catch {
+                      if (href) window.location.href = href;
+                    }
+                  }}
+                />
+              );
+            })}
           </div>
         )}
         {pageCount > 1 && <Pager page={page} pageCount={pageCount} onChange={setPage} />}
@@ -339,7 +371,15 @@ function Pager({
 }
 
 /** 与豆瓣推荐 DoubanCard 同款的竖版海报卡：角标放更新备注，标题下方一行类型/年份 */
-function PosterCard({ item, onClick }: { item: SearchResultItem; onClick: () => void }) {
+function PosterCard({
+  item,
+  href,
+  onClick,
+}: {
+  item: SearchResultItem;
+  href?: string;
+  onClick: (e: MouseEvent) => void;
+}) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [imgFailed, setImgFailed] = useState(false);
@@ -347,19 +387,12 @@ function PosterCard({ item, onClick }: { item: SearchResultItem; onClick: () => 
   const sub = [item.typeName, item.year].filter(Boolean).join(' · ');
 
   return (
-    <div
-      className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-      role="button"
-      tabIndex={0}
+    <a
+      href={href}
+      className="card block cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onClick();
-        }
-      }}
     >
-      <div className="relative aspect-[2/3] bg-chip">
+      <div className="relative aspect-[2/3] bg-chip [&_img]:pointer-events-none">
         {item.pic && !imgFailed ? (
           <SmartImage
             url={item.pic}
@@ -391,7 +424,7 @@ function PosterCard({ item, onClick }: { item: SearchResultItem; onClick: () => 
         </div>
         {sub && <div className="text-[11px] text-faint truncate mt-0.5">{sub}</div>}
       </div>
-    </div>
+    </a>
   );
 }
 
