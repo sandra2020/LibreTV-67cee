@@ -228,13 +228,12 @@ export function SourceHome({
                       e.preventDefault();
                       return;
                     }
-                    // 优先 SPA 跳转；router 异常时不拦截，让 <a href> 兜底整页跳转，
-                    // 避免 iOS 上点击毫无反应
-                    try {
+                    // 不拦截原生 <a href> 跳转：iOS Safari 上 router.push 偶发静默失效，
+                    // preventDefault 后点击毫无反应（极品/thzy 等自加源均有反馈）。
+                    // 原生整页跳转最可靠；href 缺失时才走 onOpen 兜底。
+                    if (!href) {
                       e.preventDefault();
                       onOpen({ ...item, vodId, sourceKey: item.sourceKey || source.key, sourceUrl: item.sourceUrl || source.url });
-                    } catch {
-                      if (href) window.location.href = href;
                     }
                   }}
                 />

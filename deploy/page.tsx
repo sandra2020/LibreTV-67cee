@@ -47,16 +47,16 @@ function HomeContent() {
   const subscriptions = useAppStore((s) => s.subscriptions);
   const [input, setInput] = useState(urlQuery);
   // 点封面直达播放页（不再弹详情中间弹窗）；多集从第一集播，播放页内可切集
-  const openDirect = (item: SearchResultItem) =>
-    router.push(
-      buildWatchUrl({
-        sourceKey: item.sourceKey,
-        vodId: item.vodId,
-        index: 0,
-        title: item.name,
-        sourceUrl: item.sourceUrl,
-      })
-    );
+  const openDirect = (item: SearchResultItem) => {
+    // 原生整页跳转：iOS 上 router.push 偶发静默失效导致卡片点不动
+    window.location.href = buildWatchUrl({
+      sourceKey: item.sourceKey,
+      vodId: item.vodId,
+      index: 0,
+      title: item.name,
+      sourceUrl: item.sourceUrl,
+    });
+  };
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
   const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
