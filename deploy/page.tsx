@@ -380,8 +380,10 @@ function HomeContent() {
                 ) : (
                   searchQuery.data && (
                     <span className="text-faint">
-                      （{allGroups.length} 部影片 · {list.length + extraList.length} 条结果
-                      {hasMoreUpstream && '，上游还有更多'}
+                      （上游共 {searchQuery.data.upstreamTotal ?? list.length + extraList.length} 条
+                      {' · '}已加载 {list.length + extraList.length} 条
+                      {' · '}每页 {RESULT_PAGE_SIZE} 条
+                      {resultPageCount > 1 && ` · 第 ${Math.min(resultPage, resultPageCount)}/${resultPageCount} 页`}
                       {failures.filter((f) => !f.unsupported).length > 0 &&
                         `，${failures.filter((f) => !f.unsupported).length} 个源失败`}）
                     </span>
@@ -420,6 +422,15 @@ function HomeContent() {
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
             ) : list.length > 0 ? (
               <>
+                {resultPageCount > 1 && (
+                  <div className="mb-3">
+                    <SearchPager
+                      page={Math.min(resultPage, resultPageCount)}
+                      pageCount={resultPageCount}
+                      onChange={gotoResultPage}
+                    />
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
                   {visibleGroups.map((group) => (
                     <AggregatedCard

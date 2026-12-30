@@ -523,7 +523,7 @@ async function searchStream(
       if (event.type === 'source') {
         onSource(event);
       } else if (event.type === 'done') {
-        final = { list: event.list, failures: event.failures, hasMore: event.hasMore, nextStartPage: event.nextStartPage };
+        final = { list: event.list, failures: event.failures, hasMore: event.hasMore, nextStartPage: event.nextStartPage, upstreamTotal: event.upstreamTotal };
       }
     });
     return final;

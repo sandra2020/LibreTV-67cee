@@ -77,6 +77,8 @@ export interface SourceSearchOutcome {
   unsupported?: boolean;
   /** 上游搜索总页数（pagecount），前端据此判断能否续抓 */
   totalPages?: number;
+  /** 上游该关键字总数据量（total），标题明确标注用 */
+  total?: number;
   /** 本次实际抓到的最后一页（上游页码） */
   fetchedThrough?: number;
 }
@@ -124,6 +126,8 @@ export interface SearchResponse {
   hasMore?: boolean;
   /** 续抓时传给 /api/search 的 startPage（上游页码） */
   nextStartPage?: number;
+  /** 上游该关键字总数据量合计（各源 total 相加，单选即该源总数） */
+  upstreamTotal?: number;
 }
 
 /** /api/home：当前所选采集站的首页动态内容（最新更新 + 分类分区） */
@@ -164,7 +168,7 @@ export interface HomeResponse {
 /** /api/search?stream=1 的 NDJSON 事件：逐源推送 + 最终聚合 */
 export type SearchStreamEvent =
   | ({ type: 'source' } & SourceSearchOutcome)
-  | { type: 'done'; list: SearchResultItem[]; failures: SearchResponse['failures']; hasMore?: boolean; nextStartPage?: number };
+  | { type: 'done'; list: SearchResultItem[]; failures: SearchResponse['failures']; hasMore?: boolean; nextStartPage?: number; upstreamTotal?: number };
 
 export interface DoubanResponse {
   items: DoubanItem[];

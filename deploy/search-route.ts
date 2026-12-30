@@ -132,6 +132,11 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number, 
     // 源站真实总页数；pagecount 缺失或非法时视为只有起始页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
     const totalPages = Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1;
+    // 上游该关键字总数据量（total）；缺失时按 总页数×本页条数 估算
+    const rawTotal = parseInt(String((first as { total?: unknown }).total ?? ''), 10);
+    const total = Number.isFinite(rawTotal) && rawTotal >= 0
+      ? rawTotal
+      : totalPages * Math.max(1, list.length);
     // 本批抓取页数 = 配置上限与剩余页数取较小者（续抓时 startPage>1）
     const fetchCount = Math.max(0, Math.min(maxPages, totalPages - startPage + 1));
     if (fetchCount > 1) {
@@ -151,6 +156,7 @@ async function searchSource(source: SourceConfig, wd: string, maxPages: number, 
       ok: true,
       list,
       totalPages,
+      total,
       fetchedThrough: startPage + Math.max(1, fetchCount) - 1,
     };
   };
@@ -227,7 +233,8 @@ function aggregateOutcomes(
   const hasMore = outcomes.some(
     (o) => o.ok && (o.totalPages ?? 1) > (o.fetchedThrough ?? startPage)
   );
-  return { list, failures, hasMore, nextStartPage: startPage + maxPagesPerSource };
+  const upstreamTotal = outcomes.reduce((sum, o) => sum + (o.ok ? (o.total ?? 0) : 0), 0);
+  return { list, failures, hasMore, nextStartPage: startPage + maxPagesPerSource, upstreamTotal };
 }
 
 /**
@@ -274,6 +281,7 @@ export async function POST(req: Request) {
         failures: cached.failures,
         hasMore: cached.hasMore,
         nextStartPage: cached.nextStartPage,
+        upstreamTotal: cached.upstreamTotal,
       };
       return new Response(JSON.stringify(event) + '\n', {
         headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -325,6 +333,7 @@ export async function POST(req: Request) {
         failures: payload.failures,
         hasMore: payload.hasMore,
         nextStartPage: payload.nextStartPage,
+        upstreamTotal: payload.upstreamTotal,
       });
       closed = true;
       try {
