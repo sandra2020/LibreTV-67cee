@@ -14,6 +14,6 @@
     "SOURCES_SUBSCRIPTION_URL": "https://sandrazlwp.pages.dev/raw/Libretv/sandrass-sources.json",
     "DEFAULT_SOURCES": "[{\"name\": \"极速资源\", \"url\": \"https://www.jisuzy.com/api.php/provide/vod\"}, {\"name\": \"如意资源\", \"url\": \"https://cj.rycjapi.com/api.php/provide/vod\"}]",
     "DEFAULT_LIVE_SOURCES": "[]",
-    "SEARCH_MAX_PAGES": "1"
+    "SEARCH_MAX_PAGES": "5"
   }
 }

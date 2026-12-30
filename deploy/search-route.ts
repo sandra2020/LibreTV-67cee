@@ -41,6 +41,14 @@ const SEARCH_MAX_PAGES = (() => {
 })();
 
 /**
+ * 一次搜索请求的子请求总预算（页数合计）。Workers 免费版单次调用 50 个子请求，
+ * 留 10 个余量给运行时/其他调用。单选模式下 1 个源可抓满 SEARCH_MAX_PAGES 页；
+ * 若客户端传入多个源，按源数均分预算，避免 源数×页数 打爆子请求上限导致全源失败
+ * （这正是当初把 SEARCH_MAX_PAGES 压到 1 的原因）。
+ */
+const SEARCH_TOTAL_PAGE_BUDGET = 40;
+
+/**
  * 单源总死线（毫秒）：该源所有分页请求必须在时限内完成，到点中断在途请求并标记超时。
  * 没有它时慢源最坏要等「首页 8s + 后续页并行 8s」，拖垮整体响应。
  * 环境变量 SEARCH_SOURCE_TIMEOUT_MS 可配，默认 10s。
@@ -63,7 +71,7 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string): Promise<SourceSearchOutcome> {
+async function searchSource(source: SourceConfig, wd: string, maxPages: number): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
@@ -117,7 +125,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     const list = parseSearchList(first, source);
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
-    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, SEARCH_MAX_PAGES);
+    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, maxPages);
     if (pageCount > 1) {
       const extraPages = await Promise.all(
         Array.from({ length: pageCount - 1 }, (_, i) => i + 2).map(async (page) => {
@@ -216,7 +224,12 @@ export async function POST(req: Request) {
   if (!Array.isArray(body.sources) || body.sources.length === 0) {
     return NextResponse.json({ error: '请至少选择一个点播源' }, { status: 400 });
   }
-  const sources = body.sources.slice(0, 50);
+  const sources = body.sources.slice(0, SEARCH_TOTAL_PAGE_BUDGET);
+  // 按源数均分子请求预算：单选 1 源抓满 SEARCH_MAX_PAGES 页，多源自动降页数保总预算
+  const maxPagesPerSource = Math.max(
+    1,
+    Math.min(SEARCH_MAX_PAGES, Math.floor(SEARCH_TOTAL_PAGE_BUDGET / sources.length))
+  );
   const filterAdult = body.filterAdult !== false;
 
   const cacheKey = searchCacheKey(wd, sources, filterAdult);
@@ -234,7 +247,7 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd)));
+    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd, maxPagesPerSource)));
     const payload = aggregateOutcomes(outcomes, wd, filterAdult);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
@@ -257,7 +270,7 @@ export async function POST(req: Request) {
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
       await Promise.all(
         sources.map(async (source, i) => {
-          const outcome = await searchSource(source, wd);
+          const outcome = await searchSource(source, wd, maxPagesPerSource);
           outcomes[i] = outcome;
           // 中间结果与最终结果共用去重和过滤规则，避免无关/成人条目短暂出现在页面上。
           const { list } = aggregateOutcomes([outcome], wd, filterAdult);
