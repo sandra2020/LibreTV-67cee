@@ -238,6 +238,10 @@ export function PlayerShell({
       manifestLoadingMaxRetry: 3,
       manifestLoadingRetryDelay: 1000,
       startLevel: -1,
+      // 点播恒从头起播：无 ENDLIST 的列表会被 hls.js 当直播、默认从直播
+      // 边缘（接近结尾）开始，表现为「点开就跳到后面」。续播位置由
+      // restore 逻辑随后 seek，不靠 hls.js 的默认起点。
+      startPosition: 0,
       abrEwmaDefaultEstimate: 500_000,
       appendErrorMaxRetry: 5,
       // 组合 loader：广告过滤（blockAd 随设置）+ 片段缓存命中（cacheEnabled）
@@ -405,7 +409,20 @@ export function PlayerShell({
 
       // MANIFEST_PARSED 早于 loadedmetadata 的 HLS 源很常见；没有有效时长时
       // 先不消费 restoredRef，等 loadedmetadata/durationchange 后再重试。
-      const duration = artRef.current?.duration || video.duration || 0;
+      // duration 为 Infinity（无 ENDLIST 被当直播）时用 seekable 末端兜底，
+      // 否则 restore 永远不跑、播放头停在直播边缘。
+      const seekableEnd = (() => {
+        try {
+          return video.seekable.length > 0
+            ? video.seekable.end(video.seekable.length - 1)
+            : 0;
+        } catch {
+          return 0;
+        }
+      })();
+      const rawDuration = artRef.current?.duration || video.duration || 0;
+      const duration =
+        Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : seekableEnd;
       if (!Number.isFinite(duration) || duration <= 0) return;
 
       restoreInFlight = true;
@@ -414,7 +431,9 @@ export function PlayerShell({
         const override = restoreOverrideRef.current;
         const saved = override ?? (await propsRef.current.getRestorePosition?.()) ?? 0;
         if (override !== null) restoreOverrideRef.current = null;
-        const currentDuration = artRef.current?.duration || video.duration || duration;
+        const rawCurrent = artRef.current?.duration || video.duration || 0;
+        const currentDuration =
+          Number.isFinite(rawCurrent) && rawCurrent > 0 ? rawCurrent : duration;
         let prefetchAnchor = video.currentTime;
         // 接近结尾的记录视为已看完、从头播：旧守卫只排除最后 2 秒，
         // 上次拖到/播到 99%（如 30:46/31:03）离开后，点开就直接跳到结尾附近，
@@ -429,6 +448,12 @@ export function PlayerShell({
           if (artRef.current) artRef.current.currentTime = saved;
           prefetchAnchor = saved;
           showHint(`已从 ${formatTime(saved)} 继续播放`);
+        } else if (nearEnd && video.currentTime > 10) {
+          // 近结尾记录不续播且强制回开头：播放头可能已被直播边缘起点、
+          // 旧标签页 bundle 或浏览器媒体恢复带到后面，仅「不 seek」不够。
+          if (artRef.current) artRef.current.currentTime = 0;
+          video.currentTime = 0;
+          prefetchAnchor = 0;
         }
         restoredRef.current = true;
         restoreCleanupRef.current?.();
