@@ -534,9 +534,32 @@ export function PlayerShell({
       if (typeof height === 'number') reportQuality(height);
     });
     // 分片真正进入 MSE buffer 才算媒体恢复：此时视频轨可渲染，错误态可解除
+    let fragBuffered = false;
     hls.on(Hls.Events.FRAG_BUFFERED, () => {
+      fragBuffered = true;
       mediaHealthyRef.current = true;
     });
+    // 起播看门狗：有些失败不抛 fatal error，只会无限转圈 00:00/00:00
+    // （如广告过滤误删 ENDLIST 被当直播、key/分片主机对用户网络不可达、
+    // 旧标签页 bundle 与新部署不一致）。15 秒内没有任何分片进 buffer
+    // 且视频未就绪，就按解析失败同路分级回退：关广告过滤直连 →
+    // 关广告过滤走代理 → 明确报错，不让用户对着转圈干等。
+    window.setTimeout(() => {
+      if (hlsRef.current !== hls || fragBuffered || video.readyState >= 2) return;
+      if (parseFallbackStage === 0 && propsRef.current.adFilter) {
+        showHint('起播超时，关闭广告过滤重试...');
+        setupHls(video, mediaUrl, allowProxyFallback, 1);
+        return;
+      }
+      if (parseFallbackStage < 2 && allowProxyFallback && !mediaUrl.startsWith('/api/proxy')) {
+        showHint('起播超时，改用代理重试...');
+        setupHls(video, `/api/proxy?url=${encodeURIComponent(mediaUrl)}`, false, 2);
+        return;
+      }
+      if (!playbackStartedRef.current) {
+        setError('视频加载超时：分片或密钥主机可能对当前网络不可达，请尝试其他视频源');
+      }
+    }, 15000);
 
     hls.on(Hls.Events.ERROR, (_evt, data) => {
       if (!data.fatal) return;
