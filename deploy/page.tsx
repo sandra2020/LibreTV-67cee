@@ -235,6 +235,17 @@ function HomeContent() {
   // 分页展示：16/页；新一次搜索重置回第 1 页
   const [resultPage, setResultPage] = useState(1);
   useEffect(() => setResultPage(1), [urlQuery, querySourceSignature, yellowFilter]);
+  // 点左上角 logo 回默认主页：清搜索词与结果分页（分类状态由 SourceHome 同步重置）
+  useEffect(() => {
+    const onResetHome = () => {
+      setInput('');
+      setResultPage(1);
+      searchHistory.close();
+    };
+    window.addEventListener('sandrass:reset-home', onResetHome);
+    return () => window.removeEventListener('sandrass:reset-home', onResetHome);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const loadedPageCount = Math.max(1, Math.ceil(allGroups.length / RESULT_PAGE_SIZE));
   // 上游还有更多时多给一页入口，点过去自动续抓
   const resultPageCount = hasMoreUpstream ? loadedPageCount + 1 : loadedPageCount;

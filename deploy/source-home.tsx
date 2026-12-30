@@ -107,6 +107,17 @@ export function SourceHome({
   }, [contentPending, displayItems.length]);
 
   const selectPath = (next: HomeCategory[]) => { setPath(next); setPage(1); };
+  // 点左上角 logo 回默认主页：分类/页码重置为最新更新第 1 页（保持状态已由 Header 清除）
+  useEffect(() => {
+    const onResetHome = () => {
+      pendingScrollRef.current = null;
+      setArtItem(null);
+      setPath([]);
+      setPage(1);
+    };
+    window.addEventListener('sandrass:reset-home', onResetHome);
+    return () => window.removeEventListener('sandrass:reset-home', onResetHome);
+  }, []);
   const chip = (label: string, selected: boolean, onClick: () => void, key = label) => (
     <button
       key={key}

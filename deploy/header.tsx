@@ -37,8 +37,25 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
     }
   }, []);
 
-  const onLogoClick = () => {
-    // 单次点击照常回首页（不拦截 Link 跳转），这里只做连点计数
+  const onLogoClick = (e: React.MouseEvent) => {
+    // 单点回默认主页：清掉首页分类/页码/滚动的保持状态（最新更新第 1 页），
+    // 并通知首页清搜索词/结果分页；5 连击切换设置按钮的计数照常进行，不受影响
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key?.startsWith('sandrass-home-state:')) sessionStorage.removeItem(key);
+      }
+      window.dispatchEvent(new Event('sandrass:reset-home'));
+    } catch {
+      /* 存储不可用时不影响回首页 */
+    }
+    if (pathname === '/' && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      // 已在首页：Link 跳同路径不会重置分类/搜索状态，改为手动清 ?s= 并回顶部
+      e.preventDefault();
+      router.replace('/', { scroll: false });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    // 连点计数（间隔 2 秒内累计 5 次切换设置按钮显隐）
     try {
       const now = Date.now();
       const prev = JSON.parse(sessionStorage.getItem(LOGO_TAP_KEY) || 'null') as {
