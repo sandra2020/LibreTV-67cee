@@ -490,10 +490,13 @@ export function PlayerShell({
     video: HTMLVideoElement,
     mediaUrl: string,
     allowProxyFallback: boolean,
-    // 解析失败分级回退：0=正常（按设置广告过滤）；1=关广告过滤直连重试；
-    // 2=关广告过滤走代理。广告过滤启发式误删结构、或直连拿到被网关改写的
-    // 非播放列表响应时，都会表现为 levelParsingError——原实现只会同路重试
-    // 3 次后报「请尝试其他视频源」，同一条目永远播不了。
+    // 分级回退：0=正常（按设置广告过滤）；1=保留广告过滤改走代理；
+    // 2=关广告过滤（走代理，如已是代理地址则原地重试）。
+    // 起播超时多半是分片/key 主机对用户网络不可达或时间线结构问题，
+    // 先关广告过滤只会把片头广告播出来（Hsck 实测：看门狗关过滤重试后
+    // 澳门新葡京片头广告完整播出、总时长变回含广告的 13:06），所以
+    // 超时先走代理保留过滤；只有解析类错误（疑似过滤误删结构）或代理
+    // 仍超时，才落到关过滤的最后一级。
     parseFallbackStage: 0 | 1 | 2 = 0
   ) => {
     restoreCleanupRef.current?.();
@@ -510,7 +513,7 @@ export function PlayerShell({
       return;
     }
 
-    const hls = new Hls(buildHlsConfig(parseFallbackStage > 0 ? false : undefined));
+    const hls = new Hls(buildHlsConfig(parseFallbackStage >= 2 ? false : undefined));
     hlsRef.current = hls;
     hls.loadSource(mediaUrl);
     hls.attachMedia(video);
@@ -542,18 +545,25 @@ export function PlayerShell({
     // 起播看门狗：有些失败不抛 fatal error，只会无限转圈 00:00/00:00
     // （如广告过滤误删 ENDLIST 被当直播、key/分片主机对用户网络不可达、
     // 旧标签页 bundle 与新部署不一致）。15 秒内没有任何分片进 buffer
-    // 且视频未就绪，就按解析失败同路分级回退：关广告过滤直连 →
-    // 关广告过滤走代理 → 明确报错，不让用户对着转圈干等。
+    // 且视频未就绪，分级回退：保留广告过滤改走代理 → 关广告过滤 →
+    // 明确报错，不让用户对着转圈干等，也不轻易把片头广告放出来。
     window.setTimeout(() => {
       if (hlsRef.current !== hls || fragBuffered || video.readyState >= 2) return;
-      if (parseFallbackStage === 0 && propsRef.current.adFilter) {
-        showHint('起播超时，关闭广告过滤重试...');
-        setupHls(video, mediaUrl, allowProxyFallback, 1);
+      if (parseFallbackStage === 0 && allowProxyFallback && !mediaUrl.startsWith('/api/proxy')) {
+        showHint('起播超时，改用代理重试...');
+        setupHls(video, `/api/proxy?url=${encodeURIComponent(mediaUrl)}`, false, 1);
         return;
       }
-      if (parseFallbackStage < 2 && allowProxyFallback && !mediaUrl.startsWith('/api/proxy')) {
-        showHint('起播超时，改用代理重试...');
-        setupHls(video, `/api/proxy?url=${encodeURIComponent(mediaUrl)}`, false, 2);
+      if (parseFallbackStage < 2 && propsRef.current.adFilter) {
+        showHint('起播超时，关闭广告过滤重试...');
+        setupHls(
+          video,
+          mediaUrl.startsWith('/api/proxy') || !allowProxyFallback
+            ? mediaUrl
+            : `/api/proxy?url=${encodeURIComponent(mediaUrl)}`,
+          false,
+          2
+        );
         return;
       }
       if (!playbackStartedRef.current) {
@@ -564,16 +574,24 @@ export function PlayerShell({
     hls.on(Hls.Events.ERROR, (_evt, data) => {
       if (!data.fatal) return;
       // 播放列表解析类错误先分级回退，不进退避重试：同路重试结果不会变。
-      // ① 关广告过滤直连（排除过滤误删结构）；② 关广告过滤走代理
-      // （排除直连被防盗链/网关返回非播放列表内容）。两级都失败才走原恢复策略。
+      // 解析失败疑似广告过滤误删结构，直接落最后一级：关广告过滤并
+      // （能走代理时）改走代理，一并排除直连被防盗链/网关返回非播放
+      // 列表内容。已在最后一级仍失败才走原恢复策略。
       if (
         data.details === 'levelParsingError' ||
         data.details === 'manifestParsingError' ||
         data.details === 'levelEmptyError'
       ) {
-        if (parseFallbackStage === 0 && propsRef.current.adFilter) {
+        if (parseFallbackStage < 2 && propsRef.current.adFilter) {
           showHint('播放列表解析失败，关闭广告过滤重试...');
-          setupHls(video, mediaUrl, allowProxyFallback, 1);
+          setupHls(
+            video,
+            mediaUrl.startsWith('/api/proxy') || !allowProxyFallback
+              ? mediaUrl
+              : `/api/proxy?url=${encodeURIComponent(mediaUrl)}`,
+            false,
+            2
+          );
           return;
         }
         if (parseFallbackStage < 2 && allowProxyFallback && !mediaUrl.startsWith('/api/proxy')) {
@@ -601,7 +619,7 @@ export function PlayerShell({
               video,
               `/api/proxy?url=${encodeURIComponent(mediaUrl)}`,
               false,
-              parseFallbackStage > 0 ? 2 : 0
+              parseFallbackStage >= 2 ? 2 : 1
             );
             return;
           }

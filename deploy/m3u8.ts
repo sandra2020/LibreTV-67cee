@@ -422,6 +422,45 @@ function stripForeignDirAdGroups(m3u8Content: string): string {
 }
 
 /**
+ * 清除采集云机械插入的 DISCONTINUITY（Hsck 实测）：标记夹在 #EXTINF 与其
+ * 分片 URI 之间（不规范位置），每约 5 片一个，正片 248 片共 54 个；分片
+ * PTS 实测连续（逐片 ffprobe 验证），标记不代表真实时间线断裂。hls.js 对
+ * 每个标记都切换 continuity counter 并重算时间戳偏移，Safari MSE 下表现为
+ * 广告后正片画面闪烁、进度跳变，起播还可能长时间黑屏转圈（进而触发播放器
+ * 看门狗关广告过滤重试，片头广告反而被播出来）。
+ * 保守判定（全部满足才删）：标记紧跟在 #EXTINF 之后、下一行是分片 URI，
+ * 且该分片与前一个分片同目录。标准位置（#EXTINF 之前）的标记一律保留——
+ * dytt 式源的正片段边界就是那种位置且 PTS 真跳变，删了会破坏时间轴；
+ * 异目录边界（广告组衔接处）也保留，交给异目录规则整组处理。
+ */
+function stripMechanicalDisc(content: string): string {
+  const lines = content.split('\n');
+  const isDisc = (l: string) => l.trim() === '#EXT-X-DISCONTINUITY';
+  const isSegment = (l: string) => {
+    const t = l.trim();
+    return t !== '' && !t.startsWith('#');
+  };
+  const drop = new Array<boolean>(lines.length).fill(false);
+  let prevSegDir: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (isSegment(lines[i])) {
+      prevSegDir = segmentDir(lines[i]);
+      continue;
+    }
+    if (!isDisc(lines[i]) || prevSegDir === null) continue;
+    // 紧跟 #EXTINF 之后、下一非空行是分片 URI，且与前一分片同目录
+    if (!lines[i - 1]?.trim().startsWith('#EXTINF:')) continue;
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === '') j += 1;
+    if (j >= lines.length || !isSegment(lines[j])) continue;
+    if (segmentDir(lines[j]) !== prevSegDir) continue;
+    drop[i] = true;
+  }
+  if (!drop.some(Boolean)) return content;
+  return lines.filter((_, idx) => !drop[idx]).join('\n');
+}
+
+/**
  * 广告过滤总入口（播放 loader 与下载解析共用），按可靠度依次：
  * 1. 异目录短组（森林式片头/中插广告，整组异源目录）；
  * 2. URL 特征中插段（adjump 等，任意位置）；
@@ -434,7 +473,9 @@ export function stripAdGroups(m3u8Content: string): string {
   const sanitized = sanitizeM3u8(m3u8Content);
   const out = stripLeadingDisc(
     stripLeadAdGroup(
-      stripInterstitialAdGroups(stripMarkedAdGroups(stripForeignDirAdGroups(sanitized)))
+      stripInterstitialAdGroups(
+        stripMarkedAdGroups(stripForeignDirAdGroups(stripMechanicalDisc(sanitized)))
+      )
     )
   );
   // 不变式兜底：广告过滤绝不能把合法播放列表改成不可解析的列表。
