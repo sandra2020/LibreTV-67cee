@@ -504,15 +504,10 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       <div ref={containerRef} className="w-full h-full" />
       {/* 起播前的品牌占位图 */}
       {showPoster && !error && (
-        <div
-          className="absolute inset-0 bg-black pointer-events-none"
-          style={{
-            backgroundImage: 'url(/player-poster.png)',
-            backgroundSize: 'contain',
-            backgroundPosition: 'center',
-            backgroundRepeat: 'no-repeat',
-          }}
-        />
+        <div className="absolute inset-0 bg-black pointer-events-none flex flex-col items-center justify-center gap-3">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-500 via-purple-500 to-pink-500 text-3xl font-bold text-white">s</div>
+          <div className="bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 bg-clip-text text-2xl font-bold text-transparent">sandrass</div>
+        </div>
       )}
       {/* LIVE 呼吸标识 */}
       {!error && (
