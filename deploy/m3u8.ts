@@ -38,6 +38,15 @@ export function makeAbsolute(url: string, base: string | undefined): string {
 /** 通过 URI 属性引用资源的标签：key/map，以及主播放列表里的备用音轨/字幕（EXT-X-MEDIA）和 I 帧播放列表 */
 const URI_ATTR_TAGS = ['#EXT-X-KEY', '#EXT-X-MAP', '#EXT-X-MEDIA:', '#EXT-X-I-FRAME-STREAM-INF', '#EXT-X-SESSION-KEY'];
 
+/**
+ * 清理主播放列表里值为空的 RESOLUTION 属性（杏吧部分条目实测
+ * `#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1500000,RESOLUTION=`）。
+ * 空值不符合 HLS 属性语法，严格解析器可能整表拒绝；删掉该属性不影响选档。
+ */
+export function sanitizeM3u8(content: string): string {
+  return content.replace(/,RESOLUTION=(?=,|\s*$)/gm, '').replace(/RESOLUTION=,/g, '');
+}
+
 /** 将 m3u8 中的地址改写为经过本站代理的地址（分片/key/map 同样改写）。
  *  prefix 可指定代理地址基座（直播流走 /api/live/stream?url=，点播默认 /api/proxy?url=） */
 export function rewriteM3u8(
@@ -47,7 +56,7 @@ export function rewriteM3u8(
   prefix: string = PROXY_BASE
 ): string {
   if (depth > 5) return content;
-  const lines = content.split('\n');
+  const lines = sanitizeM3u8(content).split('\n');
   const out = lines.map((line) => {
     if (URI_ATTR_TAGS.some((tag) => line.startsWith(tag))) {
       return line.replace(/(URI=")([^"]+)(")/g, (m, p1: string, uri: string, p2: string) => {
@@ -372,6 +381,22 @@ function stripForeignDirAdGroups(m3u8Content: string): string {
     for (let i = g.start; i < g.end; i++) {
       const t = lines[i].trim();
       if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP')) continue;
+      // 片头广告组与播放列表头同组（首个 DISCONTINUITY 之前）：头标签必须保留，
+      // 否则剔除后缺 #EXTM3U / TARGETDURATION，hls.js 报 levelParsingError
+      // （杏吧实测：异目录片头广告 9 片与列表头同组，整组删除把头一起删掉）。
+      if (
+        g.discLine < 0 &&
+        (t === '#EXTM3U' ||
+          t.startsWith('#EXT-X-VERSION') ||
+          t.startsWith('#EXT-X-TARGETDURATION') ||
+          t.startsWith('#EXT-X-PLAYLIST-TYPE') ||
+          t.startsWith('#EXT-X-MEDIA-SEQUENCE') ||
+          t.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE') ||
+          t.startsWith('#EXT-X-INDEPENDENT-SEGMENTS') ||
+          t.startsWith('#EXT-X-START'))
+      ) {
+        continue;
+      }
       drop[i] = true;
     }
   }
@@ -390,6 +415,8 @@ function stripForeignDirAdGroups(m3u8Content: string): string {
 export function stripAdGroups(m3u8Content: string): string {
   if (!m3u8Content) return '';
   return stripLeadingDisc(
-    stripLeadAdGroup(stripInterstitialAdGroups(stripMarkedAdGroups(stripForeignDirAdGroups(m3u8Content))))
+    stripLeadAdGroup(
+      stripInterstitialAdGroups(stripMarkedAdGroups(stripForeignDirAdGroups(sanitizeM3u8(m3u8Content))))
+    )
   );
 }
