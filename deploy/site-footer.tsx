@@ -103,6 +103,8 @@ export function SiteFooter() {
         </a>
         {' · '}
         AGPL-3.0 License
+        {' · 有问题请联系 '}
+        <a href="mailto:admin@sandra.de5.net" className="hover:text-accent">admin@sandra.de5.net</a>
       </p>
     </footer>
   );
