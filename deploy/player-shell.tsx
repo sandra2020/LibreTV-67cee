@@ -12,7 +12,7 @@ import {
 } from '@/lib/video-prefetcher';
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 import { CONTROL_SHOW_CLASS, syncMiniProgressBar } from '@/lib/mini-progress-bar';
-import { loadCacheSettings } from '@/lib/video-cache';
+import { cleanupTemporaryVideoCache, clearVideoCache, deleteEpisodeCache, loadCacheSettings } from '@/lib/video-cache';
 import { formatTime } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
@@ -232,10 +232,10 @@ export function PlayerShell({
     return {
       debug: false,
       enableWorker: true,
-      backBufferLength: 90,
-      maxBufferLength: cacheEnabled ? 120 : 30,
+      backBufferLength: 30,
+      maxBufferLength: cacheEnabled ? 60 : 30,
       maxMaxBufferLength: cacheEnabled ? 600 : 60,
-      maxBufferSize: (cacheEnabled ? 90 : 30) * 1000 * 1000,
+      maxBufferSize: (cacheEnabled ? 45 : 30) * 1000 * 1000,
       maxBufferHole: 0.5,
       fragLoadingMaxRetry: 6,
       fragLoadingRetryDelay: 1000,
@@ -673,6 +673,7 @@ export function PlayerShell({
     recoveryRef.current = new PlaybackRecovery();
     // 换集时清掉上一集的预取窗口，避免带宽被旧集占用
     getVideoPrefetcher().stop();
+    void cleanupTemporaryVideoCache([propsRef.current.episodeKey ?? '', propsRef.current.nextEpisodeKey ?? '']);
     setError('');
     setShowPoster(true);
     const art = artRef.current;
@@ -684,6 +685,7 @@ export function PlayerShell({
   useEffect(() => {
     if (!containerRef.current || !propsRef.current.url) return;
     const initialUrl = propsRef.current.url;
+    void cleanupTemporaryVideoCache([propsRef.current.episodeKey ?? '', propsRef.current.nextEpisodeKey ?? '']);
     // ArtPlayer 默认 3 秒才隐藏控制栏；桌面失去鼠标悬停后缩短为 0.8 秒。
     // 触屏没有 hover，自动隐藏会让按钮来不及点（issue #937）：改为常驻，
     // 由「点按视频 toggle」收起。CONTROL_HIDE_TIME 是 static，创建后修改立即生效。
@@ -1002,6 +1004,7 @@ export function PlayerShell({
       if (endedRef.current) return;
       endedRef.current = true;
       updateSkipPrompt(null);
+      if (propsRef.current.episodeKey) void deleteEpisodeCache(propsRef.current.episodeKey);
       propsRef.current.onEnded?.();
     });
 
@@ -1179,6 +1182,8 @@ export function PlayerShell({
       hlsRef.current = null;
       recoveryRef.current?.dispose();
       getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
+      void clearVideoCache();
       // 播放页可能仍持有读取接口：销毁前显式置空，避免「记录当前」读到已销毁实例
       propsRef.current.onPlayerApi?.(null);
       art.destroy();
