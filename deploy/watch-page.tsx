@@ -496,6 +496,8 @@ function WatchContent() {
             </p>
           </aside>
         </div>
+
+        <VideoInfoPanel info={detailQuery.data?.videoInfo} />
       </main>
     </div>
   );
@@ -560,5 +562,56 @@ function HomeButton() {
     >
       <Icon name="home" className="w-5 h-5" />
     </Link>
+  );
+}
+
+/** 影片信息（播放页下方）：复用详情 videoInfo，不显示采集站名，缺字段隐藏 */
+function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
+  if (!info) return null;
+  const clean = (v?: string) => {
+    const s = (v || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+    return s && s !== '未知' && s !== '暂无' ? s : '';
+  };
+  const rows: [string, string][] = (
+    [
+      ['类型', clean(info.typeName)],
+      ['年份', clean(info.year)],
+      ['地区', clean(info.area)],
+      ['导演', clean(info.director)],
+      ['主演', clean(info.actor)],
+      ['备注', clean(info.remarks)],
+    ] as [string, string][]
+  ).filter(([, v]) => v);
+  const desc = clean(info.desc);
+  if (rows.length === 0 && !desc) return null;
+  return (
+    <section className="mt-4 bg-surface-raised rounded-lg p-4">
+      <h2 className="text-base font-semibold text-content mb-3">影片信息</h2>
+      {rows.length > 0 && (
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex gap-3 min-w-0">
+              <dt className="text-faint shrink-0 w-10">{label}：</dt>
+              <dd className="text-content break-words min-w-0">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {desc && (
+        <div className={rows.length > 0 ? 'mt-3 pt-3 border-t border-line' : ''}>
+          <p className="text-sm text-faint mb-1.5">简介：</p>
+          <p className="text-sm text-content leading-relaxed whitespace-pre-wrap break-words">{desc}</p>
+        </div>
+      )}
+    </section>
   );
 }
