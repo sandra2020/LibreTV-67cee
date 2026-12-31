@@ -555,6 +555,191 @@ function stripMechanicalDisc(content: string): string {
 }
 
 /**
+ * 解析 TS 分片头部第一个视频 PES 的 PTS（秒）。只看前若干 TS 包，
+ * 找不到返回 null。广告组与正片同目录同分组时（见下），PTS 是
+ * 播放列表之外唯一可靠的区分信号。
+ */
+export function parseFirstVideoPts(data: Uint8Array): number | null {
+  for (let off = 0; off + 188 <= data.length; off += 188) {
+    if (data[off] !== 0x47) continue;
+    const pusi = (data[off + 1] >> 6) & 1;
+    if (!pusi) continue;
+    const afc = (data[off + 3] >> 4) & 3;
+    let pos = off + 4;
+    if (afc === 2 || afc === 3) pos += 1 + data[pos];
+    if (pos + 14 > off + 188) continue;
+    if (data[pos] !== 0x00 || data[pos + 1] !== 0x00 || data[pos + 2] !== 0x01) continue;
+    const sid = data[pos + 3];
+    if (sid < 0xe0 || sid > 0xef) continue; // 只认视频流
+    if (!((data[pos + 7] >> 7) & 1)) continue; // 无 PTS
+    const b = data.subarray(pos + 9, pos + 14);
+    const pts =
+      (((b[0] >> 1) & 7) * 2 ** 30) +
+      (b[1] << 22) +
+      (((b[2] >> 1) & 0x7f) << 15) +
+      (b[3] << 7) +
+      ((b[4] >> 1) & 0x7f);
+    return pts / 90000;
+  }
+  return null;
+}
+
+/** Range 拉分片头部（最多 64KB）解析 PTS；失败/超时返回 null（调用方放行不删） */
+async function fetchSegmentPts(url: string): Promise<number | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(url, {
+      headers: { Range: 'bytes=0-65535' },
+      signal: controller.signal,
+    });
+    if (!res.ok && res.status !== 206) return null;
+    if (!res.body) {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      return parseFirstVideoPts(buf.subarray(0, 65536));
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < 65536) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.length;
+      }
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      /* 已读完或连接已关，忽略 */
+    }
+    const buf = new Uint8Array(Math.min(total, 65536));
+    let offset = 0;
+    for (const c of chunks) {
+      if (offset >= buf.length) break;
+      buf.set(c.subarray(0, buf.length - offset), offset);
+      offset += c.length;
+    }
+    return parseFirstVideoPts(buf);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 剔除「等长切片广告组」（如意资源实测：地狱大状每集约 7~11 分钟处
+ * 插入一组博彩广告，全片机械分组每组 5~6 片，广告组与正片同目录、
+ * 同组大小，时长序列 [4,4,4,4,3.88] 与正片组 [4,4,4,4,3.48] 无异，
+ * URL/目录/时长/重复模式规则全部失效；逐片 ffprobe 确认广告为
+ * 1280x720、正片 1920x1080，且广告首片 PTS 重置回片头值（1.48s），
+ * 正片 PTS 与播放位置连续）。播放列表层无法区分，只能探针确证：
+ * 1. 候选组：机械分组（≥20 组、众数片数 ≥5 且占比 ≥80%）中，
+ *    前 count-1 片恰好各 4.000s、末片 0.5~3.99s、组时长 ≤30s、
+ *    起始位置 ≥180s 的非首末组（广告按 4s 等长切片的指纹；
+ *    全 14 集实测每集候选 1~6 组，其中恰 1 组是广告）；
+ * 2. 对候选组首片与全表首片各 Range 拉 64KB 解析视频 PTS：
+ *    候选 PTS 回到片头附近（< 首片 PTS+30）且比按播放位置推算的
+ *    期望 PTS 小 60s 以上，才判定为插入广告并整组剔除；
+ * 3. 探针失败/超时/CORS 拦截一律放行保留（宁漏删不误伤正片）。
+ * 候选过多（>16 组）说明该源切片方式不同，整表不动。
+ */
+export async function stripExactSliceAdGroups(
+  m3u8Content: string,
+  baseUrl: string | undefined
+): Promise<string> {
+  if (!m3u8Content || !/^#EXTINF:/m.test(m3u8Content)) return m3u8Content;
+  const lines = m3u8Content.split('\n');
+  const isDisc = (l: string) => l.trim() === '#EXT-X-DISCONTINUITY';
+  const isSegment = (l: string) => {
+    const t = l.trim();
+    return t !== '' && !t.startsWith('#');
+  };
+  const groups = scanGroups(lines, isDisc, isSegment).filter((g) => g.count > 0);
+  if (groups.length < 20) return m3u8Content;
+  const countFreq = new Map<number, number>();
+  for (const g of groups) countFreq.set(g.count, (countFreq.get(g.count) ?? 0) + 1);
+  let modalCount = 0;
+  let modalFreq = 0;
+  for (const [c, f] of countFreq) {
+    if (f > modalFreq) {
+      modalCount = c;
+      modalFreq = f;
+    }
+  }
+  if (modalCount < 5 || modalFreq / groups.length < 0.8) return m3u8Content;
+
+  const groupSegLines = (g: AdGroupScan): string[] => {
+    const segs: string[] = [];
+    for (let i = g.start; i < g.end; i++) if (isSegment(lines[i])) segs.push(lines[i].trim());
+    return segs;
+  };
+  const groupDurs = (g: AdGroupScan): number[] => {
+    const durs: number[] = [];
+    for (let i = g.start; i < g.end; i++) {
+      const m = lines[i].trim().match(/^#EXTINF:([\d.]+)/);
+      if (m) durs.push(parseFloat(m[1]) || 0);
+    }
+    return durs;
+  };
+
+  interface Candidate {
+    group: AdGroupScan;
+    startSeconds: number;
+    firstSeg: string;
+  }
+  const candidates: Candidate[] = [];
+  let elapsed = 0;
+  groups.forEach((g, idx) => {
+    const startSeconds = elapsed;
+    elapsed += g.seconds;
+    if (idx === 0 || idx === groups.length - 1) return;
+    if (g.count !== modalCount || g.seconds <= 0 || g.seconds > 30) return;
+    if (startSeconds < 180) return;
+    const durs = groupDurs(g);
+    if (durs.length !== g.count) return;
+    if (!durs.slice(0, -1).every((d) => Math.abs(d - 4) < 0.001)) return;
+    const last = durs[durs.length - 1];
+    if (last < 0.5 || last >= 3.99) return;
+    const segs = groupSegLines(g);
+    if (segs.length === 0) return;
+    candidates.push({ group: g, startSeconds, firstSeg: segs[0] });
+  });
+  if (candidates.length === 0 || candidates.length > 16) return m3u8Content;
+
+  const refSegs = groupSegLines(groups[0]);
+  if (refSegs.length === 0) return m3u8Content;
+  // 首片与候选组首片并行探针，避免串行 RTT 拖慢起播
+  const [refPts, ...candidatePts] = await Promise.all([
+    fetchSegmentPts(makeAbsolute(refSegs[0], baseUrl)),
+    ...candidates.map((c) => fetchSegmentPts(makeAbsolute(c.firstSeg, baseUrl))),
+  ]);
+  if (refPts === null) return m3u8Content;
+  const verdicts = candidates.map((c, i) => {
+    const pts = candidatePts[i];
+    if (pts === null) return false;
+    return pts < refPts + 30 && refPts + c.startSeconds - pts > 60;
+  });
+  const drop = new Array<boolean>(lines.length).fill(false);
+  let dropped = 0;
+  candidates.forEach((c, i) => {
+    if (!verdicts[i]) return;
+    dropped += 1;
+    const g = c.group;
+    if (g.discLine >= 0) drop[g.discLine] = true;
+    for (let k = g.start; k < g.end; k++) {
+      const t = lines[k].trim();
+      if (t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP') || t === '#EXT-X-ENDLIST') continue;
+      drop[k] = true;
+    }
+  });
+  if (dropped === 0) return m3u8Content;
+  return lines.filter((_, idx) => !drop[idx]).join('\n');
+}
+
+/**
  * 广告过滤总入口（播放 loader 与下载解析共用），按可靠度依次：
  * 1. 异目录短组（森林式片头/中插广告，整组异源目录）；
  * 2. URL 特征中插段（adjump 等，任意位置）；

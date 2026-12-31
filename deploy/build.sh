@@ -5,6 +5,7 @@ rm -rf /tmp/libretv-build
 git clone --depth 1 --branch v2.24.5 https://github.com/LibreSpark/LibreTV.git /tmp/libretv-build || git clone --depth 1 https://github.com/LibreSpark/LibreTV.git /tmp/libretv-build
 cp deploy/ssrf.ts /tmp/libretv-build/src/lib/ssrf.ts
 cp deploy/m3u8.ts /tmp/libretv-build/src/lib/m3u8.ts
+cp deploy/hls-loader.ts /tmp/libretv-build/src/lib/hls-loader.ts
 cp deploy/store.ts /tmp/libretv-build/src/lib/store.ts
 cp deploy/types.ts /tmp/libretv-build/src/lib/types.ts
 cp deploy/client-api.ts /tmp/libretv-build/src/lib/client-api.ts
