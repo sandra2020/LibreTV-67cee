@@ -62,6 +62,11 @@ mkdir -p /tmp/libretv-build/src/app/comic
 cp deploy/comic-page.tsx /tmp/libretv-build/src/app/comic/page.tsx
 mkdir -p /tmp/libretv-build/src/app/api/status
 cp deploy/status-route.ts /tmp/libretv-build/src/app/api/status/route.ts
+cp deploy/proxy-handlers.ts /tmp/libretv-build/src/lib/proxy-handlers.ts
+cp deploy/next.config.ts /tmp/libretv-build/next.config.ts
+cp deploy/robots.ts /tmp/libretv-build/src/app/robots.ts
+mkdir -p /tmp/libretv-build/src/app/api/auth
+cp deploy/auth-route.ts /tmp/libretv-build/src/app/api/auth/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/
 cd /tmp/libretv-build
 npm install --no-audit --no-fund

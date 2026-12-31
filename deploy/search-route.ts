@@ -20,7 +20,7 @@ interface SearchBody {
 }
 
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
-const SEARCH_CACHE_TTL = 60 * 1000;
+const SEARCH_CACHE_TTL = 5 * 60 * 1000;
 
 /** 源地址常被整段复制为 .../provide/vod/?ac=list；拼接 ?ac=detail 前必须剥掉已有查询串，
  * 否则上游只认第一个 ac=list，返回无封面/无播放地址的列表模式（如奥斯卡资源）。 */
