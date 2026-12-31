@@ -399,12 +399,62 @@ function showShortcutHint(text, direction) {
     }, 2000);
 }
 
+// 临时缓存清理：老站无 Service Worker / Cache Storage 分片缓存，
+// 临时文件主要是 hls.js 内存缓冲与浏览器 HTTP 缓存（跨域分片 JS 无法清 HTTP 缓存）。
+// 离开/播完/换集时销毁实例、释放媒体缓冲，并清掉本站 Cache Storage 残留（若有）；
+// 不碰 localStorage 里的设置、历史、进度。
+function cleanupPlaybackCache(reason) {
+    try {
+        if (stallWatchdogTimer) { clearInterval(stallWatchdogTimer); stallWatchdogTimer = null; }
+    } catch (e) {}
+    try {
+        if (currentHls) {
+            if (currentHls.stopLoad) currentHls.stopLoad();
+            if (currentHls.detachMedia) currentHls.detachMedia();
+            if (currentHls.destroy) currentHls.destroy();
+            currentHls = null;
+        }
+    } catch (e) {}
+    try {
+        const video = art && art.video;
+        if (video) {
+            video.pause();
+            video.removeAttribute('src');
+            video.querySelectorAll('source').forEach(function (s) { s.removeAttribute('src'); s.remove(); });
+            video.load(); // 释放已缓冲分片占用的媒体内存
+        }
+    } catch (e) {}
+    try {
+        if (window.caches && caches.keys) {
+            caches.keys().then(function (keys) {
+                keys.forEach(function (k) { caches.delete(k); });
+            }).catch(function () {});
+        }
+    } catch (e) {}
+    try {
+        if (window.performance && performance.clearResourceTimings) performance.clearResourceTimings();
+    } catch (e) {}
+}
+
+// 进入播放页先清历史残留的 Cache Storage（无 SW 时正常为空）
+try {
+    if (window.caches && caches.keys) {
+        caches.keys().then(function (keys) {
+            keys.forEach(function (k) { caches.delete(k); });
+        }).catch(function () {});
+    }
+} catch (e) {}
+// 离开播放页立即释放缓冲（pagehide 在 iOS 上比 beforeunload 可靠）
+window.addEventListener('pagehide', function () { cleanupPlaybackCache('pagehide'); });
+
 // 初始化播放器
 function initPlayer(videoUrl) {
     if (!videoUrl) {
         return
     }
 
+    // 换集：先释放上一集分片缓冲与缓存残留
+    cleanupPlaybackCache('switch');
     // 销毁旧实例
     if (art) {
         art.destroy();
@@ -417,9 +467,9 @@ function initPlayer(videoUrl) {
         loader: adFilteringEnabled ? CustomHlsJsLoader : Hls.DefaultConfig.loader,
         enableWorker: true,
         lowLatencyMode: false,
-        backBufferLength: 90,
+        backBufferLength: 30,
         maxBufferLength: 60,
-        maxMaxBufferLength: 120,
+        maxMaxBufferLength: 60,
         maxBufferSize: 30 * 1000 * 1000,
         maxBufferHole: 0.5,
         fragLoadingTimeOut: 15000,
@@ -797,6 +847,16 @@ function initPlayer(videoUrl) {
     // 视频播放结束事件
     art.on('video:ended', function () {
         videoHasEnded = true;
+        // 播完停止继续拉分片；无下一集自动连播时立即释放缓冲
+        try { if (currentHls && currentHls.stopLoad) currentHls.stopLoad(); } catch (e) {}
+        if (!(autoplayEnabled && currentEpisodeIndex < currentEpisodes.length - 1)) {
+            // 不销毁 video src 以免重播失效；离开页面时 pagehide 会全清
+            try {
+                if (window.caches && caches.keys) {
+                    caches.keys().then(function (keys) { keys.forEach(function (k) { caches.delete(k); }); }).catch(function () {});
+                }
+            } catch (e) {}
+        }
 
         clearVideoProgress();
 
