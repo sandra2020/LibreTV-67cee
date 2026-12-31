@@ -807,12 +807,37 @@ export function PlayerShell({
      * 判断依据：归位时新值必然等于 defaultPlaybackRate，跳过即可。必须跳过——
      * 归位确实会派发 ratechange，无差别同步会把默认值自己写成 1，机制当场失效。
      */
+    // 倍速记忆：恢复上次选择并持久化（长按 3x 临时加速不写入，见下方手势逻辑的 originalRate 还原）
+    try {
+      const savedRate = parseFloat(localStorage.getItem('sandrass-playback-rate') || '');
+      if (savedRate >= 0.5 && savedRate <= 3 && savedRate !== 1) {
+        art.video.defaultPlaybackRate = savedRate;
+        art.video.playbackRate = savedRate;
+      }
+    } catch { /* 忽略 */ }
     art.on('video:ratechange', () => {
       const video = art.video;
       if (video && video.playbackRate !== video.defaultPlaybackRate) {
         video.defaultPlaybackRate = video.playbackRate;
+        try { localStorage.setItem('sandrass-playback-rate', String(video.playbackRate)); } catch { /* 忽略 */ }
       }
     });
+    // 屏幕常亮：播放中申请 WakeLock，暂停/切后台释放（不支持的浏览器静默跳过）
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    const syncWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } };
+        if (!nav.wakeLock) return;
+        if (!art.video.paused && document.visibilityState === 'visible' && !wakeLock) {
+          wakeLock = await nav.wakeLock.request('screen');
+        } else if ((art.video.paused || document.visibilityState !== 'visible') && wakeLock) {
+          await wakeLock.release(); wakeLock = null;
+        }
+      } catch { wakeLock = null; }
+    };
+    art.on('video:play', syncWakeLock);
+    art.on('video:pause', syncWakeLock);
+    document.addEventListener('visibilitychange', syncWakeLock);
 
     // 播放页「记录当前」需要精确时间：不能依赖 5s 节流的 onTimeUpdate
     propsRef.current.onPlayerApi?.({

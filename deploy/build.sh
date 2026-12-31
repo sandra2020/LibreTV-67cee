@@ -31,6 +31,7 @@ cp deploy/subscription-sync.ts /tmp/libretv-build/src/lib/subscription-sync.ts
 cp deploy/site-footer.tsx /tmp/libretv-build/src/components/site-footer.tsx
 cp deploy/about-page.tsx /tmp/libretv-build/src/app/about/page.tsx
 cp deploy/favicon.svg /tmp/libretv-build/public/favicon.svg
+cp deploy/robots.txt /tmp/libretv-build/public/robots.txt
 mkdir -p /tmp/libretv-build/src/app/api/home
 cp deploy/home-route.ts /tmp/libretv-build/src/app/api/home/route.ts
 mkdir -p /tmp/libretv-build/src/app/api/search

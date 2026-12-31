@@ -646,6 +646,17 @@ async function fetchSegmentPts(url: string): Promise<number | null> {
  * 3. 探针失败/超时/CORS 拦截一律放行保留（宁漏删不误伤正片）。
  * 候选过多（>16 组）说明该源切片方式不同，整表不动。
  */
+const ptsProbeCache = new Map<string, Promise<number | null>>();
+function fetchSegmentPtsCached(url: string): Promise<number | null> {
+  let hit = ptsProbeCache.get(url);
+  if (!hit) {
+    if (ptsProbeCache.size > 200) ptsProbeCache.clear();
+    hit = fetchSegmentPts(url);
+    ptsProbeCache.set(url, hit);
+  }
+  return hit;
+}
+
 export async function stripExactSliceAdGroups(
   m3u8Content: string,
   baseUrl: string | undefined
@@ -713,8 +724,8 @@ export async function stripExactSliceAdGroups(
   if (refSegs.length === 0) return m3u8Content;
   // 首片与候选组首片并行探针，避免串行 RTT 拖慢起播
   const [refPts, ...candidatePts] = await Promise.all([
-    fetchSegmentPts(makeAbsolute(refSegs[0], baseUrl)),
-    ...candidates.map((c) => fetchSegmentPts(makeAbsolute(c.firstSeg, baseUrl))),
+    fetchSegmentPtsCached(makeAbsolute(refSegs[0], baseUrl)),
+    ...candidates.map((c) => fetchSegmentPtsCached(makeAbsolute(c.firstSeg, baseUrl))),
   ]);
   if (refPts === null) return m3u8Content;
   const verdicts = candidates.map((c, i) => {
