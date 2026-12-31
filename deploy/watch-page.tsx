@@ -28,6 +28,7 @@ import type { PlayerSkipApi } from '@/components/player-shell';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
+import { SmartImage } from '@/components/smart-image';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -499,7 +500,7 @@ function WatchContent() {
               快捷键：空格 播放/暂停 · ←/→ 快退/快进 5s · ↑/↓ 音量 · F 全屏 · Alt+←/→ 切换集数
             </p>
           </aside>
-          <VideoInfoPanel info={detailQuery.data?.videoInfo} />
+          <VideoInfoPanel info={detailQuery.data?.videoInfo} title={videoTitle} />
           </div>
         </div>
       </main>
@@ -569,12 +570,24 @@ function HomeButton() {
   );
 }
 
-/** 影片信息（播放器右侧栏，剧集列表下方）：复用详情 videoInfo，不显示采集站名，缺字段隐藏 */
-function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
+/** 影片信息（播放器右侧栏，剧集列表下方）：封面+标题头部、标签、演职、简介滚动区；
+ * 复用详情 videoInfo，不显示采集站名，缺字段隐藏 */
+function VideoInfoPanel({
+  info,
+  title,
+}: {
+  info?: import('@/lib/types').VideoInfo;
+  title?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const imageProxyMode = useAppStore((st) => st.imageProxyMode);
+  const customImageProxy = useAppStore((st) => st.customImageProxy);
+  const cover = info?.cover || '';
+  useEffect(() => setImgFailed(false), [cover]);
   if (!info) return null;
   const clean = (v?: string) => {
-    const s = (v || '')
+    const t = (v || '')
       .replace(/<[^>]+>/g, ' ')
       .replace(/&nbsp;/gi, ' ')
       .replace(/&amp;/gi, '&')
@@ -584,9 +597,24 @@ function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
       .replace(/&#39;|&apos;/gi, "'")
       .replace(/\s+/g, ' ')
       .trim();
-    return s && s !== '未知' && s !== '暂无' ? s : '';
+    return t && t !== '未知' && t !== '暂无' ? t : '';
   };
-  const chips = [clean(info.typeName), clean(info.year), clean(info.area), clean(info.remarks)].filter(Boolean);
+  const name = clean(info.title) || clean(title);
+  const year = clean(info.year);
+  const area = clean(info.area);
+  const typeName = clean(info.typeName);
+  const remarks = clean(info.remarks);
+  // 评分字段各源命名不一（score/doubanScore/rating），有则展示、无则隐藏
+  const raw = info as unknown as Record<string, unknown>;
+  const scoreRaw = [raw.score, raw.doubanScore, raw.rating, raw.vodScore]
+    .map((v) => (typeof v === 'number' ? String(v) : clean(v as string)))
+    .find((v) => v && v !== '0' && v !== '0.0');
+  const meta = [year, area, typeName].filter(Boolean).join(' · ');
+  const tags = typeName
+    .split(/[,，/、|]/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 4);
   const rows: [string, string][] = (
     [
       ['导演', clean(info.director)],
@@ -594,50 +622,89 @@ function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
     ] as [string, string][]
   ).filter(([, v]) => v);
   const desc = clean(info.desc);
-  if (chips.length === 0 && rows.length === 0 && !desc) return null;
+  if (!name && !cover && !meta && rows.length === 0 && !desc) return null;
   const longDesc = desc.length > 140;
+  const showCover = !!cover && !imgFailed;
   return (
-    <section className="bg-surface-raised rounded-lg p-3 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden">
-      <h2 className="text-sm font-semibold text-content mb-2">影片信息</h2>
-      {chips.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mb-2.5">
-          {chips.map((chip) => (
-            <span key={chip} className="text-[11px] leading-5 px-2 rounded-full bg-chip text-muted">
-              {chip}
+    <section className="bg-surface-raised rounded-xl border border-line p-3.5 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden">
+      {/* 头部：封面小图 + 标题 / 元信息 / 评分备注 */}
+      <div className="flex gap-3 min-w-0 shrink-0">
+        <div className="relative w-16 shrink-0 aspect-[2/3] rounded-md overflow-hidden bg-chip ring-1 ring-white/10">
+          {showCover ? (
+            <SmartImage
+              url={cover}
+              mode={imageProxyMode}
+              customProxy={customImageProxy}
+              alt={name || '封面'}
+              className="absolute inset-0 h-full w-full object-cover"
+              onExhausted={() => setImgFailed(true)}
+            />
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center text-xl font-semibold text-faint">
+              {(name || '影').slice(0, 1)}
+            </div>
+          )}
+          {remarks && (
+            <span className="absolute bottom-1 left-1 max-w-[calc(100%-8px)] truncate rounded bg-black/70 px-1 py-px text-[10px] leading-4 text-white">
+              {remarks}
             </span>
-          ))}
+          )}
         </div>
-      )}
+        <div className="min-w-0 flex-1 py-0.5">
+          <h2 className="text-[15px] font-semibold leading-snug text-content line-clamp-2 break-words">
+            {name || '影片信息'}
+          </h2>
+          {meta && <p className="mt-1 text-[11px] leading-4 text-faint truncate">{meta}</p>}
+          {(scoreRaw || tags.length > 0) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {scoreRaw && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-chip px-2 py-0.5 text-[11px] font-medium leading-4 text-rating">
+                  ★ {scoreRaw}
+                </span>
+              )}
+              {tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full bg-chip px-2 py-0.5 text-[11px] leading-4 text-muted"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
       {rows.length > 0 && (
-        <dl className="space-y-1.5 text-xs">
+        <dl className="mt-3 space-y-1.5 border-t border-line pt-3 text-xs shrink-0">
           {rows.map(([label, value]) => (
-            <div key={label} className="flex gap-2 min-w-0">
-              <dt className="text-faint shrink-0">{label}</dt>
-              <dd className="text-content break-words min-w-0 line-clamp-2">{value}</dd>
+            <div key={label} className="flex gap-2.5 min-w-0">
+              <dt className="w-8 shrink-0 leading-5 text-faint">{label}</dt>
+              <dd className="min-w-0 break-words leading-5 text-content line-clamp-2">{value}</dd>
             </div>
           ))}
         </dl>
       )}
+
       {desc && (
-        <div
-          className={cn(
-            chips.length > 0 || rows.length > 0 ? 'mt-2.5 pt-2.5 border-t border-line' : '',
-            'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col'
-          )}
-        >
+        <div className="mt-3 border-t border-line pt-3 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
+          <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-content shrink-0">
+            <span className="h-3 w-0.5 rounded-full bg-accent" aria-hidden />
+            简介
+          </h3>
           <p
             className={cn(
-              'text-xs text-muted leading-relaxed whitespace-pre-wrap break-words',
+              'text-[12.5px] leading-6 text-muted whitespace-pre-wrap break-words',
               expanded ? 'max-h-64 overflow-y-auto scrollbar-thin pr-1' : 'line-clamp-5',
               // 桌面端信息卡撑满右栏剩余高度，简介在区域内滚动，不再折叠
-              'lg:block lg:line-clamp-none lg:max-h-none lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin pr-1'
+              'lg:block lg:line-clamp-none lg:max-h-none lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin pr-1.5'
             )}
           >
             {desc}
           </p>
           {longDesc && (
             <button
-              className="mt-1.5 text-xs text-accent hover:underline lg:hidden"
+              className="mt-1.5 self-start text-xs text-accent hover:underline lg:hidden"
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}
             >
