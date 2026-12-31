@@ -330,9 +330,9 @@ function WatchContent() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
-          <div>
-            <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] lg:grid-rows-[auto_auto] gap-4">
+          <div className="lg:contents">
+            <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden lg:col-start-1 lg:row-start-1 min-w-0">
               {currentUrl ? (
                 <PlayerShell
                   url={currentUrl}
@@ -379,8 +379,9 @@ function WatchContent() {
               )}
             </div>
 
-            {/* 操作栏 */}
-            <div className="flex flex-wrap items-center gap-2 mt-3">
+            {/* 操作栏（桌面端落在播放器正下方一行，右栏只与播放器同高） */}
+            <div className="lg:col-start-1 lg:row-start-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mt-3 lg:mt-0">
               <button
                 className="btn-ghost btn-sm"
                 disabled={currentIndex <= 0}
@@ -441,11 +442,12 @@ function WatchContent() {
                 };
               }}
             />
+            </div>
           </div>
 
-          {/* 右侧栏：剧集列表 + 影片信息（移动端回落到播放器下方） */}
-          <div className="flex flex-col gap-4 min-w-0">
-          <aside className="bg-surface-raised rounded-lg p-3">
+          {/* 右侧栏：剧集列表 + 影片信息（桌面端与播放器同高、底部持平；移动端回落到播放器下方） */}
+          <div className="flex flex-col gap-4 min-w-0 lg:col-start-2 lg:row-start-1 lg:min-h-0">
+          <aside className={cn('bg-surface-raised rounded-lg p-3 flex flex-col min-h-0 shrink-0', !detailQuery.data?.videoInfo && 'lg:flex-1 lg:shrink')}>
             <div className="flex items-center justify-between gap-2 mb-2.5">
               <h2 className="text-sm font-semibold text-content">
                 剧集列表{episodes.length > 0 && `（${episodes.length}）`}
@@ -475,7 +477,8 @@ function WatchContent() {
             ) : (
               <div
                 className={cn(
-                  'grid gap-1.5 max-h-[42vh] lg:max-h-[38vh] overflow-y-auto scrollbar-thin pr-1',
+                  'grid gap-1.5 max-h-[42vh] lg:max-h-[38vh] overflow-y-auto scrollbar-thin pr-1 min-h-0',
+                  !detailQuery.data?.videoInfo && 'lg:max-h-none lg:flex-1',
                   longEpisodeLabels
                     ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-2'
                     : 'grid-cols-6 sm:grid-cols-8 lg:grid-cols-4'
@@ -594,7 +597,7 @@ function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
   if (chips.length === 0 && rows.length === 0 && !desc) return null;
   const longDesc = desc.length > 140;
   return (
-    <section className="bg-surface-raised rounded-lg p-3">
+    <section className="bg-surface-raised rounded-lg p-3 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden">
       <h2 className="text-sm font-semibold text-content mb-2">影片信息</h2>
       {chips.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2.5">
@@ -616,18 +619,25 @@ function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
         </dl>
       )}
       {desc && (
-        <div className={chips.length > 0 || rows.length > 0 ? 'mt-2.5 pt-2.5 border-t border-line' : ''}>
+        <div
+          className={cn(
+            chips.length > 0 || rows.length > 0 ? 'mt-2.5 pt-2.5 border-t border-line' : '',
+            'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col'
+          )}
+        >
           <p
             className={cn(
               'text-xs text-muted leading-relaxed whitespace-pre-wrap break-words',
-              expanded ? 'max-h-64 overflow-y-auto scrollbar-thin pr-1' : 'line-clamp-5'
+              expanded ? 'max-h-64 overflow-y-auto scrollbar-thin pr-1' : 'line-clamp-5',
+              // 桌面端信息卡撑满右栏剩余高度，简介在区域内滚动，不再折叠
+              'lg:block lg:line-clamp-none lg:max-h-none lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin pr-1'
             )}
           >
             {desc}
           </p>
           {longDesc && (
             <button
-              className="mt-1.5 text-xs text-accent hover:underline"
+              className="mt-1.5 text-xs text-accent hover:underline lg:hidden"
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}
             >
