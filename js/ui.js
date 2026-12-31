@@ -1,3 +1,6 @@
+// XSS 转义（上游采集站数据进 innerHTML 前统一走这里）
+function escapeHtml(v){return String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+window.escapeHtml=escapeHtml;
 // UI相关函数
 function toggleSettings(e) {
     // 强化的密码保护校验 - 防止绕过

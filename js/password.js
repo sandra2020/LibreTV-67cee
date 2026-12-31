@@ -5,11 +5,11 @@
  * 通过读取页面上嵌入的环境变量来检查
  */
 function isPasswordProtected() {
-    // 只检查普通密码
-    const pwd = window.__ENV__ && window.__ENV__.PASSWORD;
-    
-    // 检查普通密码是否有效
-    return typeof pwd === 'string' && pwd.length === 64 && !/^0+$/.test(pwd);
+    // 服务端只注入标记位 "1"（已设 PASSWORD）/ ""（未设），不再注入密码哈希。
+    // 注意时序：player.html 的注入在外部脚本之后，故只能在调用时读 __ENV__，
+    // 不能在脚本加载时缓存（DOMContentLoaded 时注入已完成）。
+    // 静态托管无中间件时占位符 "{{PASSWORD}}" 原样保留，按未设密码处理。
+    return !!(window.__ENV__ && window.__ENV__.PASSWORD === '1');
 }
 
 /**
@@ -40,25 +40,36 @@ function ensurePasswordProtection() {
 window.isPasswordProtected = isPasswordProtected;
 window.isPasswordRequired = isPasswordRequired;
 
+// 本页内刚通过服务端校验的标记（未刷新页面时 __ENV__.AUTHENTICATED 还是旧值）
+let sessionVerified = false;
+
 /**
- * 验证用户输入的密码是否正确（异步，使用SHA-256哈希）
+ * 验证用户输入的密码是否正确（服务端校验）
+ * POST /api/auth，成功后服务端下发 HttpOnly cookie（90 天），前端不接触哈希。
  */
 async function verifyPassword(password) {
     try {
-        const correctHash = window.__ENV__?.PASSWORD;
-        if (!correctHash) return false;
+        if (!isPasswordProtected()) return false;
 
-        const inputHash = await sha256(password);
-        const isValid = inputHash === correctHash;
+        const res = await fetch('/api/auth', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password })
+        });
+        if (!res.ok) return false;
 
-        if (isValid) {
-            localStorage.setItem(PASSWORD_CONFIG.localStorageKey, JSON.stringify({
-                verified: true,
-                timestamp: Date.now(),
-                passwordHash: correctHash
-            }));
-        }
-        return isValid;
+        const data = await res.json().catch(() => null);
+        if (!data || data.success !== true) return false;
+
+        sessionVerified = true;
+        if (window.__ENV__) window.__ENV__.AUTHENTICATED = '1';
+        // 仅留一份无敏感信息的本地记录（兼容旧代码读取），不再存密码哈希
+        localStorage.setItem(PASSWORD_CONFIG.localStorageKey, JSON.stringify({
+            verified: true,
+            timestamp: Date.now()
+        }));
+        return true;
     } catch (error) {
         console.error('验证密码时出错:', error);
         return false;
@@ -66,18 +77,14 @@ async function verifyPassword(password) {
 }
 
 // 验证状态检查
+// 以服务端注入的 AUTHENTICATED 标记位为准（中间件验过 HttpOnly cookie）；
+// localStorage 里的旧记录（含旧版 passwordHash）不再作为已验证依据，
+// 否则 cookie 过期/改密码后前端不弹窗、代理却 401。
 function isPasswordVerified() {
     try {
         if (!isPasswordProtected()) return true;
-
-        const stored = localStorage.getItem(PASSWORD_CONFIG.localStorageKey);
-        if (!stored) return false;
-
-        const { timestamp, passwordHash } = JSON.parse(stored);
-        const currentHash = window.__ENV__?.PASSWORD;
-
-        return timestamp && passwordHash === currentHash &&
-            Date.now() - timestamp < PASSWORD_CONFIG.verificationTTL;
+        if (sessionVerified) return true;
+        return !!(window.__ENV__ && window.__ENV__.AUTHENTICATED === '1');
     } catch (error) {
         console.error('检查密码验证状态时出错:', error);
         return false;
@@ -92,6 +99,7 @@ window.verifyPassword = verifyPassword;
 window.ensurePasswordProtection = ensurePasswordProtection;
 
 // SHA-256实现，可用Web Crypto API
+// 注意：密码校验已改服务端，此函数保留给 app.js 等算配置数据哈希用，勿删
 async function sha256(message) {
     if (window.crypto && crypto.subtle && crypto.subtle.digest) {
         const msgBuffer = new TextEncoder().encode(message);
@@ -226,6 +234,14 @@ async function handlePasswordSubmit() {
  * 初始化密码验证系统
  */
 function initPasswordProtection() {
+    // 清理旧版验证记录里存的密码哈希（新版只存 verified/timestamp）
+    try {
+        const stored = localStorage.getItem(PASSWORD_CONFIG.localStorageKey);
+        if (stored && JSON.parse(stored).passwordHash) {
+            localStorage.removeItem(PASSWORD_CONFIG.localStorageKey);
+        }
+    } catch (e) { /* 记录损坏则忽略，下方按未验证处理 */ }
+
     // 如果需要强制设置密码，显示警告弹窗
     if (isPasswordRequired()) {
         showPasswordModal();

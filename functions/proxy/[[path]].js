@@ -72,48 +72,35 @@ export async function onRequest(context) {
 
     // --- 辅助函数 ---
 
-    // 验证代理请求的鉴权
+    // 验证代理请求的鉴权：HttpOnly cookie（与 functions/api/auth.js、_middleware.js 同格式，改格式三处同步）
     async function validateAuth(request, env) {
-        const url = new URL(request.url);
-        const authHash = url.searchParams.get('auth');
-        const timestamp = url.searchParams.get('t');
-        
-        // 获取服务器端密码
         const serverPassword = (env.PASSWORD || '').trim();
         if (!serverPassword) {
             console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
             return false;
         }
-        
-        // 使用 SHA-256 哈希算法（与其他平台保持一致）
-        // 在 Cloudflare Workers 中使用 crypto.subtle
+        const cookieHeader = request.headers.get('Cookie') || '';
+        let value = null;
+        for (const part of cookieHeader.split(';')) {
+            const eq = part.indexOf('=');
+            if (eq > 0 && part.slice(0, eq).trim() === 'libretv_auth') value = part.slice(eq + 1).trim();
+        }
+        if (!value) return false;
+        const parts = value.split('.');
+        if (parts.length !== 3 || parts[0] !== 'v1') return false;
+        const exp = Number(parts[1]);
+        const now = Math.floor(Date.now() / 1000);
+        if (!Number.isFinite(exp) || exp <= now || exp > now + 90 * 24 * 3600 + 300) return false;
         try {
-            const encoder = new TextEncoder();
-            const data = encoder.encode(serverPassword);
-            const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-            const hashArray = Array.from(new Uint8Array(hashBuffer));
-            const serverPasswordHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-            
-            if (!authHash || authHash !== serverPasswordHash) {
-                console.warn('代理请求鉴权失败：密码哈希不匹配');
-                return false;
-            }
-        } catch (error) {
-            console.error('计算密码哈希失败:', error);
-            return false;
-        }
-        
-        // 验证时间戳（10分钟有效期）
-        if (timestamp) {
-            const now = Date.now();
-            const maxAge = 10 * 60 * 1000; // 10分钟
-            if (now - parseInt(timestamp) > maxAge) {
-                console.warn('代理请求鉴权失败：时间戳过期');
-                return false;
-            }
-        }
-        
-        return true;
+            const material = await crypto.subtle.digest('SHA-256',
+                new TextEncoder().encode(`libretv-auth-key-v1:${serverPassword}`));
+            const key = await crypto.subtle.importKey('raw', material,
+                { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+            const sig = Uint8Array.from(atob(parts[2].replace(/-/g, '+').replace(/_/g, '/')
+                .padEnd(Math.ceil(parts[2].length / 4) * 4, '=')), c => c.charCodeAt(0));
+            return await crypto.subtle.verify('HMAC', key, sig,
+                new TextEncoder().encode(`v1.${parts[1]}`));
+        } catch { return false; }
     }
 
     // 输出调试日志 (需要设置 DEBUG: true 环境变量)

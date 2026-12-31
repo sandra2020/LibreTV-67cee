@@ -1294,7 +1294,7 @@ const API_CONFIG = {
         // 只拼接参数部分，不再包含 /api.php/provide/vod/
         path: '?ac=videolist&wd=',
         pagePath: '?ac=videolist&wd={query}&pg={page}',
-        maxPages: 50, // 最大获取页数
+        maxPages: 4, // 每批抓取页数：首批 4 页，结果页"加载更多"每次再续抓 4 页（见 search.js）
         headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
             'Accept': 'application/json'
@@ -1360,3 +1360,112 @@ const CUSTOM_API_CONFIG = {
 
 // 隐藏内置黄色采集站API的变量
 const HIDE_BUILTIN_ADULT_APIS = false;
+
+// ===== 订阅源合并（sandrass 采集源订阅）=====
+// 订阅格式：{ sources: [{ name, url, isAdult }] }，无 id/detail 字段；
+// 本站 API_SITES 是 { id: { name, api, detail?, adult? } }，selectedAPIs/默认源/
+// 豆瓣 dbzy 都按 id 引用，且写死列表（200 个，含 176 个成人源）远多于订阅
+// （41 个）。因此不做全量替换，只做安全合并：
+//   - 按 URL 或名称匹配到写死源：更新其 api 地址（订阅维护较新），成人标记只加不减；
+//   - 未匹配到的订阅源：以 sub_<url哈希> 为稳定 id 新增（默认未勾选，成人源默认隐藏）；
+//   - 写死源永不删除，订阅拉取失败时完全回退到写死列表。
+// 订阅站未返回 CORS 头，跨域直连会被浏览器拦截，故优先走站内 /proxy/（带鉴权），
+// 失败再尝试直连。异步加载不阻塞初始化：app.js 先用写死列表渲染，合并完成后再
+// 调用其全局渲染函数刷新复选框（app.js 不改动；播放页无此函数时自动跳过）。
+const SUBSCRIPTION_SOURCES_URL = 'https://sandrazlwp.pages.dev/raw/Libretv/sandrass-sources.json';
+
+function subscriptionSourceId(url) {
+    let hash = 5381;
+    for (let i = 0; i < url.length; i++) {
+        hash = ((hash << 5) + hash + url.charCodeAt(i)) >>> 0;
+    }
+    return 'sub_' + hash.toString(36);
+}
+
+function mergeSubscriptionSources(sources) {
+    if (!Array.isArray(sources)) return { added: 0, updated: 0 };
+    const normalizeUrl = (u) => u.replace(/\/+$/, '').toLowerCase();
+    const keyByUrl = {};
+    const keyByName = {};
+    Object.keys(API_SITES).forEach(key => {
+        keyByUrl[normalizeUrl(API_SITES[key].api)] = key;
+        if (!keyByName[API_SITES[key].name]) keyByName[API_SITES[key].name] = key;
+    });
+    let added = 0, updated = 0;
+    sources.slice(0, 500).forEach(src => {
+        if (!src || typeof src.name !== 'string' || typeof src.url !== 'string') return;
+        const name = src.name.trim();
+        const url = src.url.trim();
+        if (!name || !/^https?:\/\//i.test(url)) return;
+        const existingKey = keyByUrl[normalizeUrl(url)] || keyByName[name];
+        if (existingKey) {
+            const site = API_SITES[existingKey];
+            if (normalizeUrl(site.api) !== normalizeUrl(url) || (src.isAdult && !site.adult)) {
+                site.api = url;
+                if (src.isAdult) site.adult = true; // 成人标记只加不减，避免误放行
+                updated++;
+            }
+            keyByUrl[normalizeUrl(url)] = existingKey;
+        } else {
+            let id = subscriptionSourceId(url);
+            if (API_SITES[id] && normalizeUrl(API_SITES[id].api) !== normalizeUrl(url)) {
+                id = id + '_' + subscriptionSourceId(name); // 哈希碰撞时退避
+            }
+            if (!API_SITES[id]) {
+                API_SITES[id] = { name, api: url, ...(src.isAdult ? { adult: true } : {}) };
+                keyByUrl[normalizeUrl(url)] = id;
+                keyByName[name] = id;
+                added++;
+            }
+        }
+    });
+    return { added, updated };
+}
+
+async function loadSubscriptionSources() {
+    const fetchJson = async (requestUrl) => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        try {
+            const response = await fetch(requestUrl, { signal: controller.signal });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            return await response.json();
+        } finally {
+            clearTimeout(timeoutId);
+        }
+    };
+    let data = null;
+    try {
+        const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
+            ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(SUBSCRIPTION_SOURCES_URL))
+            : PROXY_URL + encodeURIComponent(SUBSCRIPTION_SOURCES_URL);
+        data = await fetchJson(proxiedUrl);
+    } catch (e) {
+        try {
+            data = await fetchJson(SUBSCRIPTION_SOURCES_URL);
+        } catch (e2) {
+            console.warn('订阅源加载失败，使用写死源列表:', e2);
+            return null;
+        }
+    }
+    const result = mergeSubscriptionSources(data && data.sources);
+    window.__subscriptionSources = { ...result, total: Object.keys(API_SITES).length };
+    // 合并后刷新设置面板（app.js 的全局函数；播放页不存在则跳过）。
+    // selectedAPIs 不受影响：新增源默认未勾选，已选源 id 不变。
+    if (typeof initAPICheckboxes === 'function' && document.getElementById('apiCheckboxes')) {
+        initAPICheckboxes();
+        if (typeof applyAdultVisibility === 'function') applyAdultVisibility();
+        if (typeof updateSelectedApiCount === 'function') updateSelectedApiCount();
+    }
+    return result;
+}
+
+// 等 DOMContentLoaded 再拉取：此时 proxy-auth.js/app.js 已执行，鉴权与渲染函数可用；
+// app.js 的初始化监听先注册、先用写死列表渲染，本合并随后刷新，不阻塞首屏。
+if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => { loadSubscriptionSources(); });
+    } else {
+        loadSubscriptionSources();
+    }
+}

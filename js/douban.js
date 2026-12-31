@@ -376,8 +376,9 @@ function setupDoubanRefreshBtn() {
         if (doubanPageStart > 9 * doubanPageSize) {
             doubanPageStart = 0;
         }
-        
-        renderRecommend(doubanCurrentTag, doubanPageSize, doubanPageStart);
+
+        // 换一批是用户主动刷新：绕过 1 小时缓存，强制拉取最新数据（并刷新缓存）
+        renderRecommend(doubanCurrentTag, doubanPageSize, doubanPageStart, { forceRefresh: true });
     };
 }
 
@@ -406,8 +407,8 @@ function fetchDoubanTags() {
         });
 }
 
-// 渲染热门推荐内容
-function renderRecommend(tag, pageLimit, pageStart) {
+// 渲染热门推荐内容（options.forceRefresh=true 时绕过缓存，见换一批按钮）
+function renderRecommend(tag, pageLimit, pageStart, options) {
     const container = document.getElementById("douban-results");
     if (!container) return;
     const requestKey = `${doubanMovieTvCurrentSwitch}:${tag}:${pageStart}`;
@@ -428,8 +429,8 @@ function renderRecommend(tag, pageLimit, pageStart) {
     
     const target = `https://movie.douban.com/j/search_subjects?type=${doubanMovieTvCurrentSwitch}&tag=${tag}&sort=recommend&page_limit=${pageLimit}&page_start=${pageStart}`;
     
-    // 使用通用请求函数
-    fetchDoubanData(target)
+    // 使用通用请求函数（1 小时内命中缓存直接渲染，不发请求）
+    fetchDoubanData(target, options)
         .then(data => {
             delete container.dataset.loadingKey;
             renderDoubanCards(data, container);
@@ -446,20 +447,55 @@ function renderRecommend(tag, pageLimit, pageStart) {
         });
 }
 
-async function fetchDoubanData(url) {
-    const cacheKey = 'doubanCache:' + url;
+// 豆瓣推荐 localStorage 缓存：1 小时有效，key 含 type/tag/page_start/page_limit；
+// 过期即失效（删除后重新拉取）。options.forceRefresh 时绕过缓存强制拉取并刷新缓存。
+const DOUBAN_CACHE_TTL_MS = 60 * 60 * 1000;
+
+async function fetchDoubanData(url, options) {
+    const forceRefresh = !!(options && options.forceRefresh);
+    let cacheKey = 'doubanCache:' + url;
+    try {
+        const params = new URL(url).searchParams;
+        cacheKey = 'doubanCache:v2:' + [
+            params.get('type') || '',
+            params.get('tag') || '',
+            params.get('page_start') || '0',
+            params.get('page_limit') || ''
+        ].join(':');
+    } catch (e) { /* URL 解析失败时退回整串 key */ }
     const readCache = () => {
         try {
             const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
-            if (cached && Date.now() - cached.time < 30 * 60 * 1000) return cached.data;
+            if (cached && Date.now() - cached.time < DOUBAN_CACHE_TTL_MS) return cached.data;
+            if (cached) localStorage.removeItem(cacheKey); // 过期失效
         } catch (e) { /* 缓存损坏时忽略 */ }
         return null;
     };
     const writeCache = (data) => {
         try {
-            localStorage.setItem(cacheKey, JSON.stringify({ time: Date.now(), data }));
+            // 顺手清理过期的豆瓣缓存（含旧格式 key），避免 localStorage 膨胀
+            const now = Date.now();
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+                const key = localStorage.key(i);
+                if (!key || !key.startsWith('doubanCache:') || key === cacheKey) continue;
+                try {
+                    const entry = JSON.parse(localStorage.getItem(key) || 'null');
+                    if (!entry || now - entry.time >= DOUBAN_CACHE_TTL_MS) {
+                        localStorage.removeItem(key);
+                    }
+                } catch (e) {
+                    localStorage.removeItem(key);
+                }
+            }
+            localStorage.setItem(cacheKey, JSON.stringify({ time: now, data }));
         } catch (e) { /* 存储空间不足时忽略 */ }
     };
+
+    // 缓存优先：1 小时内直接返回，不发请求（换一批 forceRefresh 时跳过）
+    if (!forceRefresh) {
+        const cached = readCache();
+        if (cached) return cached;
+    }
     const validate = (data) => {
         if (!data || (!Array.isArray(data.subjects) && !Array.isArray(data.tags))) {
             throw new Error('豆瓣返回数据格式无效');
@@ -545,7 +581,7 @@ async function fetchDoubanData(url) {
         console.error('豆瓣 API 备用请求全部失败：', fallbackErr);
     }
 
-    // 全部失败时用 30 分钟内的缓存兜底，避免首页直接报错
+    // 全部失败时用 1 小时内的缓存兜底（forceRefresh 时也可用未过期缓存），避免首页直接报错
     const cached = readCache();
     if (cached) return cached;
     throw lastErr || new Error('无法获取豆瓣数据');
@@ -589,7 +625,7 @@ function renderDoubanCards(data, container) {
             // 为不同设备优化卡片布局
             card.innerHTML = `
                 <div class="relative w-full aspect-[2/3] overflow-hidden cursor-pointer" onclick="fillAndSearchWithDouban('${safeTitle}')">
-                    <img data-cover="${originalCoverUrl}" alt="${safeTitle}"
+                    <img data-cover="${escapeHtml(originalCoverUrl)}" alt="${safeTitle}"
                         class="w-full h-full object-cover transition-transform duration-500 hover:scale-110"
                         onerror="this.onerror=null; this.src=this.dataset.cover; this.classList.add('object-contain');"
                         loading="lazy" referrerpolicy="no-referrer">
@@ -598,7 +634,7 @@ function renderDoubanCards(data, container) {
                         <span class="text-yellow-400">★</span> ${safeRate}
                     </div>
                     <div class="absolute bottom-2 right-2 bg-black/70 text-white text-xs px-2 py-1 rounded-sm hover:bg-[#333] transition-colors">
-                        <a href="${item.url}" target="_blank" rel="noopener noreferrer" title="在豆瓣查看" onclick="event.stopPropagation();">
+                        <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" title="在豆瓣查看" onclick="event.stopPropagation();">
                             🔗
                         </a>
                     </div>
