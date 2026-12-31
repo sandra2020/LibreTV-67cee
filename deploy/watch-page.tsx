@@ -330,7 +330,7 @@ function WatchContent() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           <div>
             <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden">
               {currentUrl ? (
@@ -443,8 +443,9 @@ function WatchContent() {
             />
           </div>
 
-          {/* 剧集侧栏 */}
-          <aside className="bg-surface-raised rounded-lg p-3 h-fit">
+          {/* 右侧栏：剧集列表 + 影片信息（移动端回落到播放器下方） */}
+          <div className="flex flex-col gap-4 min-w-0">
+          <aside className="bg-surface-raised rounded-lg p-3">
             <div className="flex items-center justify-between gap-2 mb-2.5">
               <h2 className="text-sm font-semibold text-content">
                 剧集列表{episodes.length > 0 && `（${episodes.length}）`}
@@ -474,7 +475,7 @@ function WatchContent() {
             ) : (
               <div
                 className={cn(
-                  'grid gap-1.5 max-h-[65vh] overflow-y-auto scrollbar-thin pr-1',
+                  'grid gap-1.5 max-h-[42vh] lg:max-h-[38vh] overflow-y-auto scrollbar-thin pr-1',
                   longEpisodeLabels
                     ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-2'
                     : 'grid-cols-6 sm:grid-cols-8 lg:grid-cols-4'
@@ -495,9 +496,9 @@ function WatchContent() {
               快捷键：空格 播放/暂停 · ←/→ 快退/快进 5s · ↑/↓ 音量 · F 全屏 · Alt+←/→ 切换集数
             </p>
           </aside>
+          <VideoInfoPanel info={detailQuery.data?.videoInfo} />
+          </div>
         </div>
-
-        <VideoInfoPanel info={detailQuery.data?.videoInfo} />
       </main>
     </div>
   );
@@ -565,8 +566,9 @@ function HomeButton() {
   );
 }
 
-/** 影片信息（播放页下方）：复用详情 videoInfo，不显示采集站名，缺字段隐藏 */
+/** 影片信息（播放器右侧栏，剧集列表下方）：复用详情 videoInfo，不显示采集站名，缺字段隐藏 */
 function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
+  const [expanded, setExpanded] = useState(false);
   if (!info) return null;
   const clean = (v?: string) => {
     const s = (v || '')
@@ -581,35 +583,57 @@ function VideoInfoPanel({ info }: { info?: import('@/lib/types').VideoInfo }) {
       .trim();
     return s && s !== '未知' && s !== '暂无' ? s : '';
   };
+  const chips = [clean(info.typeName), clean(info.year), clean(info.area), clean(info.remarks)].filter(Boolean);
   const rows: [string, string][] = (
     [
-      ['类型', clean(info.typeName)],
-      ['年份', clean(info.year)],
-      ['地区', clean(info.area)],
       ['导演', clean(info.director)],
       ['主演', clean(info.actor)],
-      ['备注', clean(info.remarks)],
     ] as [string, string][]
   ).filter(([, v]) => v);
   const desc = clean(info.desc);
-  if (rows.length === 0 && !desc) return null;
+  if (chips.length === 0 && rows.length === 0 && !desc) return null;
+  const longDesc = desc.length > 140;
   return (
-    <section className="mt-4 bg-surface-raised rounded-lg p-4">
-      <h2 className="text-base font-semibold text-content mb-3">影片信息</h2>
+    <section className="bg-surface-raised rounded-lg p-3">
+      <h2 className="text-sm font-semibold text-content mb-2">影片信息</h2>
+      {chips.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2.5">
+          {chips.map((chip) => (
+            <span key={chip} className="text-[11px] leading-5 px-2 rounded-full bg-chip text-muted">
+              {chip}
+            </span>
+          ))}
+        </div>
+      )}
       {rows.length > 0 && (
-        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
+        <dl className="space-y-1.5 text-xs">
           {rows.map(([label, value]) => (
-            <div key={label} className="flex gap-3 min-w-0">
-              <dt className="text-faint shrink-0 w-10">{label}：</dt>
-              <dd className="text-content break-words min-w-0">{value}</dd>
+            <div key={label} className="flex gap-2 min-w-0">
+              <dt className="text-faint shrink-0">{label}</dt>
+              <dd className="text-content break-words min-w-0 line-clamp-2">{value}</dd>
             </div>
           ))}
         </dl>
       )}
       {desc && (
-        <div className={rows.length > 0 ? 'mt-3 pt-3 border-t border-line' : ''}>
-          <p className="text-sm text-faint mb-1.5">简介：</p>
-          <p className="text-sm text-content leading-relaxed whitespace-pre-wrap break-words">{desc}</p>
+        <div className={chips.length > 0 || rows.length > 0 ? 'mt-2.5 pt-2.5 border-t border-line' : ''}>
+          <p
+            className={cn(
+              'text-xs text-muted leading-relaxed whitespace-pre-wrap break-words',
+              expanded ? 'max-h-64 overflow-y-auto scrollbar-thin pr-1' : 'line-clamp-5'
+            )}
+          >
+            {desc}
+          </p>
+          {longDesc && (
+            <button
+              className="mt-1.5 text-xs text-accent hover:underline"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+            >
+              {expanded ? '收起简介' : '展开简介'}
+            </button>
+          )}
         </div>
       )}
     </section>
