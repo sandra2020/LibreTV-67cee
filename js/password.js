@@ -47,32 +47,67 @@ let sessionVerified = false;
  * 验证用户输入的密码是否正确（服务端校验）
  * POST /api/auth，成功后服务端下发 HttpOnly cookie（90 天），前端不接触哈希。
  */
+async function authRequest(password) {
+    const url = window.location.origin + '/api/auth';
+    const payload = JSON.stringify({ password });
+    // 先 fetch（no-store 防中间缓存干扰），失败再 XHR 兜底：
+    // iPad Safari + VPN/内容拦截下 fetch 偶发直接抛 TypeError（network），XHR 常可通。
+    try {
+        const res = await fetch(url, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
+        });
+        return { status: res.status, data: await res.json().catch(() => null) };
+    } catch (fetchError) {
+        return await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', url, true);
+            xhr.withCredentials = true;
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.timeout = 15000;
+            xhr.onload = () => {
+                let data = null;
+                try { data = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON 按空处理 */ }
+                resolve({ status: xhr.status, data });
+            };
+            xhr.onerror = () => reject(fetchError);
+            xhr.ontimeout = () => reject(fetchError);
+            xhr.send(payload);
+        });
+    }
+}
+
 async function verifyPassword(password) {
     try {
         if (!isPasswordProtected()) return false;
 
-        const res = await fetch('/api/auth', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password })
-        });
-        const data = await res.json().catch(() => null);
-        window.__lastAuthError = data && data.error ? data.error : (res.ok ? '' : 'http_' + res.status);
-        if (!res.ok) return false;
+        let result = null;
+        let lastError = null;
+        for (let attempt = 0; attempt < 2 && !result; attempt++) {
+            try { result = await authRequest(password); }
+            catch (e) { lastError = e; await new Promise(r => setTimeout(r, 600)); }
+        }
+        if (!result) throw lastError || new Error('network');
+        const data = result.data;
+        window.__lastAuthError = data && data.error ? data.error : (result.status >= 200 && result.status < 300 ? '' : 'http_' + result.status);
+        if (result.status < 200 || result.status >= 300) return false;
         if (!data || data.success !== true) return false;
 
         sessionVerified = true;
         if (window.__ENV__) window.__ENV__.AUTHENTICATED = '1';
-        // 仅留一份无敏感信息的本地记录（兼容旧代码读取），不再存密码哈希
-        localStorage.setItem(PASSWORD_CONFIG.localStorageKey, JSON.stringify({
-            verified: true,
-            timestamp: Date.now()
-        }));
+        try {
+            localStorage.setItem(PASSWORD_CONFIG.localStorageKey, JSON.stringify({
+                verified: true,
+                timestamp: Date.now()
+            }));
+        } catch (e) { /* 存储不可用不影响已签发的 cookie */ }
         return true;
     } catch (error) {
         console.error('验证密码时出错:', error);
-        window.__lastAuthError = 'network';
+        window.__lastAuthError = 'network:' + ((error && error.message) || error || 'unknown');
         return false;
     }
 }
