@@ -57,9 +57,9 @@ async function verifyPassword(password) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ password })
         });
-        if (!res.ok) return false;
-
         const data = await res.json().catch(() => null);
+        window.__lastAuthError = data && data.error ? data.error : (res.ok ? '' : 'http_' + res.status);
+        if (!res.ok) return false;
         if (!data || data.success !== true) return false;
 
         sessionVerified = true;
@@ -72,6 +72,7 @@ async function verifyPassword(password) {
         return true;
     } catch (error) {
         console.error('验证密码时出错:', error);
+        window.__lastAuthError = 'network';
         return false;
     }
 }
@@ -196,6 +197,10 @@ function hidePasswordModal() {
 function showPasswordError() {
     const errorElement = document.getElementById('passwordError');
     if (errorElement) {
+        const err = window.__lastAuthError || '';
+        errorElement.textContent = err === 'invalid_password' || !err
+            ? '密码错误，请重试（注意大小写，勿用新站密码）'
+            : '验证服务异常（' + err + '），请刷新页面重试';
         errorElement.classList.remove('hidden');
     }
 }
