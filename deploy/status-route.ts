@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { isPasswordConfigured, sessionFromCookieHeader } from '@/lib/auth';
+import { sessionFromCookieHeader } from '@/lib/auth';
+import { isPasswordRequiredNow } from '@/lib/api-guard';
 import { getEnvSources } from '@/lib/env-sources';
 import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvMusicSources } from '@/lib/env-music-sources';
@@ -13,7 +14,8 @@ export const runtime = 'nodejs';
 
 /** 站点状态：客户端据此决定是否弹出登录框 / 提示管理员配置密码，并获取预置采集站与预置直播源 */
 export async function GET(req: Request) {
-  const passwordRequired = isPasswordConfigured();
+  // 分时密码：仅北京时间 9:00–18:00 要求登录，其余时段免密
+  const passwordRequired = isPasswordRequiredNow();
   const verified = !passwordRequired || sessionFromCookieHeader(req.headers.get('cookie'));
   return NextResponse.json({
     passwordRequired,

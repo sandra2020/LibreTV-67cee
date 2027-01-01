@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, checkPassword, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
+import { isPasswordRequiredNow } from '@/lib/api-guard';
 
 export const runtime = 'nodejs';
 
@@ -53,7 +54,7 @@ export async function POST(req: Request) {
 
 /** GET：查询当前会话状态 */
 export async function GET(req: Request) {
-  const verified = !isPasswordConfigured() || sessionFromCookieHeader(req.headers.get('cookie'));
+  const verified = !isPasswordRequiredNow() || sessionFromCookieHeader(req.headers.get('cookie'));
   return NextResponse.json({ success: true, verified });
 }
 
