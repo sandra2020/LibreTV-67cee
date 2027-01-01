@@ -89,6 +89,15 @@ function UpdateTip({ update }: { update: UpstreamUpdate | null }) {
 export function SiteFooter() {
   const { version } = useAuth();
   const upstreamUpdate = useUpstreamUpdate(version);
+  const [stats, setStats] = useState<{ today: number; total: number } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/stats')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (alive && d && typeof d.today === 'number') setStats(d); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   return (
     <footer className="border-t border-line py-4">
       <p className="text-center text-xs text-faint">
@@ -105,6 +114,7 @@ export function SiteFooter() {
         AGPL-3.0 License
         {' · 有问题请联系 '}
         <a href="mailto:admin@sandra.de5.net" className="hover:text-accent">admin@sandra.de5.net</a>
+        {stats && <>{' · 今日访问 '}{stats.today.toLocaleString()}{' · 总访问 '}{stats.total.toLocaleString()}</>}
       </p>
     </footer>
   );

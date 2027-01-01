@@ -10,6 +10,12 @@
     "binding": "ASSETS",
     "directory": ".open-next/assets"
   },
+  "kv_namespaces": [
+    {
+      "binding": "STATS_KV",
+      "id": "8c6658a084494bdfb41d4216cc642675"
+    }
+  ],
   "vars": {
     "SOURCES_SUBSCRIPTION_URL": "https://sandrazlwp.pages.dev/raw/Libretv/sandrass-sources.json",
     "DEFAULT_SOURCES": "[{\"name\": \"极速资源\", \"url\": \"https://www.jisuzy.com/api.php/provide/vod\"}, {\"name\": \"如意资源\", \"url\": \"https://cj.rycjapi.com/api.php/provide/vod\"}]",

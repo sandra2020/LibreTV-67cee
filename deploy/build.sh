@@ -69,6 +69,8 @@ cp deploy/next.config.ts /tmp/libretv-build/next.config.ts
 cp deploy/robots.ts /tmp/libretv-build/src/app/robots.ts
 mkdir -p /tmp/libretv-build/src/app/api/auth
 cp deploy/auth-route.ts /tmp/libretv-build/src/app/api/auth/route.ts
+mkdir -p /tmp/libretv-build/src/app/api/stats
+cp deploy/stats-route.ts /tmp/libretv-build/src/app/api/stats/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/
 cd /tmp/libretv-build
 npm install --no-audit --no-fund
