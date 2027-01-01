@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
 import dynamic from 'next/dynamic';
@@ -14,8 +14,10 @@ import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { useToast } from './toast';
 import { cn } from '@/lib/utils';
 
-/** 设置按钮显隐状态的 localStorage 键（默认隐藏，左上角 logo 5 连点切换） */
+/** 旧版设置按钮显隐的 localStorage 键：现改为自动隐藏，挂载时清理旧值，刷新必隐藏 */
 const SETTINGS_VISIBLE_KEY = 'sandrass-settings-visible';
+/** 设置按钮显示后自动隐藏的延时（设置抽屉打开期间不计时，关闭后重新计时） */
+const SETTINGS_AUTO_HIDE_MS = 60_000;
 /** logo 连点计数存 sessionStorage：跨页面跳转 Header 重挂载也不丢计数 */
 const LOGO_TAP_KEY = 'sandrass-logo-taps';
 
@@ -28,16 +30,31 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
-  // 设置按钮默认隐藏：连续点击左上角 logo 5 次（间隔 2 秒内）切换显隐，状态持久化
+  // 设置按钮默认隐藏且自动隐藏：连续点击左上角 logo 5 次（间隔 2 秒内）显示，
+  // 显示后 60 秒自动隐藏（抽屉打开期间不计时），不持久化，刷新/重开必隐藏
   const [settingsVisible, setSettingsVisible] = useState(false);
+  const settingsHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { toast } = useToast();
   useEffect(() => {
+    // 清理旧版持久化状态，避免曾经显示过设置按钮的浏览器一直露着
     try {
-      setSettingsVisible(localStorage.getItem(SETTINGS_VISIBLE_KEY) === '1');
+      localStorage.removeItem(SETTINGS_VISIBLE_KEY);
     } catch {
       /* localStorage 不可用时保持默认隐藏 */
     }
   }, []);
+  // 自动隐藏计时：按钮可见且设置抽屉未打开时，60 秒后自动隐藏；
+  // 打开抽屉暂停计时，关闭抽屉重新计 60 秒；手动隐藏/卸载时清计时器
+  useEffect(() => {
+    if (!settingsVisible || settingsOpen) return;
+    settingsHideTimer.current = setTimeout(() => {
+      setSettingsVisible(false);
+    }, SETTINGS_AUTO_HIDE_MS);
+    return () => {
+      if (settingsHideTimer.current) clearTimeout(settingsHideTimer.current);
+      settingsHideTimer.current = null;
+    };
+  }, [settingsVisible, settingsOpen]);
 
   const onLogoClick = (e: React.MouseEvent) => {
     // 单点回默认主页：清掉首页分类/页码/滚动的保持状态（最新更新第 1 页），
@@ -69,12 +86,8 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
         sessionStorage.removeItem(LOGO_TAP_KEY);
         setSettingsVisible((v) => {
           const next = !v;
-          try {
-            localStorage.setItem(SETTINGS_VISIBLE_KEY, next ? '1' : '0');
-          } catch {
-            /* 忽略持久化失败 */
-          }
-          toast(next ? '设置按钮已显示' : '设置按钮已隐藏', 'success');
+          if (!next) setSettingsOpen(false);
+          toast(next ? '设置按钮已显示，60 秒后自动隐藏' : '设置按钮已隐藏', 'success');
           return next;
         });
       } else {
@@ -84,15 +97,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
       /* 存储不可用时不影响回首页 */
     }
   };
-  // 「隐藏设置」按钮：隐藏设置按钮（含本按钮），状态持久化，5 连点 logo 可再显示
+  // 「隐藏设置」按钮：立即隐藏设置按钮（含本按钮），5 连点 logo 可再显示
   const hideSettings = () => {
     setSettingsVisible(false);
     setSettingsOpen(false);
-    try {
-      localStorage.setItem(SETTINGS_VISIBLE_KEY, '0');
-    } catch {
-      /* 忽略持久化失败 */
-    }
     toast('设置按钮已隐藏', 'success');
   };
   // 与首页搜索框共用同一套「最近搜索」下拉逻辑
