@@ -8,7 +8,13 @@
     var CONCURRENCY = 6;
     var TIMEOUT = 8000;
 
+    var DISABLED_KEY = 'disabledPresetAPIs';
     var results = {}; // id -> {status:'ok'|'fail'|'testing', ms, error, at}
+    var disabledPreset = []; // 已删除的预置源 id（写死/订阅源无法真删，禁用隐藏实现删除）
+    try {
+        var savedDisabled = JSON.parse(localStorage.getItem(DISABLED_KEY) || '[]');
+        if (Array.isArray(savedDisabled)) disabledPreset = savedDisabled;
+    } catch (e) { /* 忽略 */ }
     var running = false;
     var stopRequested = false;
 
@@ -32,6 +38,7 @@
     function visibleSources(scope) {
         var list = [];
         Object.keys(API_SITES).forEach(function (id) {
+            if (disabledPreset.indexOf(id) !== -1) return;
             var site = API_SITES[id];
             if (site.adult && !(typeof isAdultContentVisible === 'function' && isAdultContentVisible())) return;
             if (scope === 'selected' && selectedAPIs.indexOf(id) === -1) return;
@@ -139,7 +146,13 @@
                 return el.querySelector && el.querySelector('input[data-api]');
             });
             rows.forEach(function (row) {
-                var id = row.querySelector('input[data-api]').dataset.api;
+                var input = row.querySelector('input[data-api]');
+                var id = input.dataset.api;
+                if (disabledPreset.indexOf(id) !== -1) {
+                    input.checked = false;
+                    row.style.display = 'none';
+                    return;
+                }
                 var r = results[id];
                 row.style.display = (only && !(r && r.status === 'ok')) ? 'none' : '';
             });
@@ -226,10 +239,98 @@
         saveResults();
         updateSummary(done, sources.length);
         applyView();
+        refreshRemoveBtn();
         if (typeof showToast === 'function') {
             var ok = sources.filter(function (s) { return results[s.id] && results[s.id].status === 'ok'; }).length;
             showToast((stopRequested ? '测活已停止' : '测活完成') + '：存活 ' + ok + '/' + done, 'success');
         }
+    }
+
+
+    function failedVisibleSources() {
+        return visibleSources('all').filter(function (src) {
+            return results[src.id] && results[src.id].status === 'fail';
+        });
+    }
+
+    function refreshRemoveBtn() {
+        var btn = document.getElementById('removeDeadBtn');
+        if (!btn) return;
+        var n = failedVisibleSources().length;
+        btn.textContent = n > 0 ? ('一键删除失效源（' + n + '）') : '一键删除失效源';
+        btn.disabled = running || n === 0;
+        btn.style.opacity = btn.disabled ? '0.5' : '';
+    }
+
+    function rerenderSources() {
+        if (typeof initAPICheckboxes === 'function') initAPICheckboxes();
+        if (typeof renderCustomAPIsList === 'function') renderCustomAPIsList();
+        if (typeof updateSelectedApiCount === 'function') updateSelectedApiCount();
+        if (typeof checkAdultAPIsSelected === 'function') checkAdultAPIsSelected();
+        renderAllBadges();
+        updateSummary(0, 0);
+        refreshRemoveBtn();
+    }
+
+    // 一键删除失效源：自定义源真删除；预置源禁用隐藏（不恢复）
+    function removeDeadSources() {
+        if (running) return;
+        var fails = failedVisibleSources();
+        if (!fails.length) {
+            if (typeof showToast === 'function') showToast('没有测活失败的源，请先一键测活', 'info');
+            return;
+        }
+        var presetFails = fails.filter(function (s) { return s.id.indexOf('custom_') !== 0; });
+        var customFails = fails.filter(function (s) { return s.id.indexOf('custom_') === 0; });
+        var msg = '将删除 ' + fails.length + ' 个失效源';
+        var parts = [];
+        if (presetFails.length) parts.push('预置 ' + presetFails.length + ' 个');
+        if (customFails.length) parts.push('自定义 ' + customFails.length + ' 个');
+        msg += '（' + parts.join('、') + '），删除后不可恢复，继续？';
+        if (!confirm(msg)) return;
+
+        // 预置源：记入禁用名单并取消选中
+        presetFails.forEach(function (s) {
+            if (disabledPreset.indexOf(s.id) === -1) disabledPreset.push(s.id);
+            delete results[s.id];
+        });
+        try { localStorage.setItem(DISABLED_KEY, JSON.stringify(disabledPreset)); } catch (e) { /* 忽略 */ }
+        var presetIds = presetFails.map(function (s) { return s.id; });
+        selectedAPIs = selectedAPIs.filter(function (id) { return presetIds.indexOf(id) === -1; });
+
+        // 自定义源：真删除，并重映射选中与测活结果的索引
+        if (customFails.length && typeof customAPIs !== 'undefined') {
+            var removeIdx = {};
+            customFails.forEach(function (s) { removeIdx[parseInt(s.id.slice(7), 10)] = true; });
+            var keptOldIdx = [];
+            customAPIs = customAPIs.filter(function (api, index) {
+                if (removeIdx[index]) return false;
+                keptOldIdx.push(index);
+                return true;
+            });
+            try { localStorage.setItem('customAPIs', JSON.stringify(customAPIs)); } catch (e) { /* 忽略 */ }
+            var remap = {};
+            keptOldIdx.forEach(function (oldIdx, newIdx) { remap[oldIdx] = newIdx; });
+            selectedAPIs = selectedAPIs.filter(function (id) {
+                if (id.indexOf('custom_') !== 0) return true;
+                return remap[parseInt(id.slice(7), 10)] !== undefined;
+            }).map(function (id) {
+                if (id.indexOf('custom_') !== 0) return id;
+                return 'custom_' + remap[parseInt(id.slice(7), 10)];
+            });
+            var newResults = {};
+            Object.keys(results).forEach(function (id) {
+                if (id.indexOf('custom_') !== 0) { newResults[id] = results[id]; return; }
+                var newIdx = remap[parseInt(id.slice(7), 10)];
+                if (newIdx !== undefined) newResults['custom_' + newIdx] = results[id];
+            });
+            results = newResults;
+        }
+
+        try { localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs)); } catch (e) { /* 忽略 */ }
+        saveResults();
+        rerenderSources();
+        if (typeof showToast === 'function') showToast('已删除 ' + fails.length + ' 个失效源', 'success');
     }
 
     function init() {
@@ -240,8 +341,34 @@
         if (onlyAlive) onlyAlive.addEventListener('change', applyView);
         var sortSel = document.getElementById('healthSort');
         if (sortSel) sortSel.addEventListener('change', applyView);
+        var removeBtn = document.getElementById('removeDeadBtn');
+        if (removeBtn) removeBtn.addEventListener('click', removeDeadSources);
+        // 已删除的预置源不进已选（全选/勾选变化后也剔除）
+        if (disabledPreset.length && typeof selectedAPIs !== 'undefined') {
+            var pruned = selectedAPIs.filter(function (id) { return disabledPreset.indexOf(id) === -1; });
+            if (pruned.length !== selectedAPIs.length) {
+                selectedAPIs = pruned;
+                try { localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs)); } catch (e) { /* 忽略 */ }
+                if (typeof updateSelectedApiCount === 'function') updateSelectedApiCount();
+            }
+            if (typeof updateSelectedAPIs === 'function' && !updateSelectedAPIs.__healthPatched) {
+                var origUpdate = updateSelectedAPIs;
+                var patched = function () {
+                    origUpdate();
+                    var kept = selectedAPIs.filter(function (id) { return disabledPreset.indexOf(id) === -1; });
+                    if (kept.length !== selectedAPIs.length) {
+                        selectedAPIs = kept;
+                        try { localStorage.setItem('selectedAPIs', JSON.stringify(selectedAPIs)); } catch (e) { /* 忽略 */ }
+                        if (typeof updateSelectedApiCount === 'function') updateSelectedApiCount();
+                    }
+                };
+                patched.__healthPatched = true;
+                updateSelectedAPIs = patched;
+            }
+        }
         renderAllBadges();
         updateSummary(0, 0);
+        refreshRemoveBtn();
 
         // 源列表重渲染（订阅合并/成人显隐/自定义增删）后恢复徽标与视图
         var applying = false;
@@ -267,4 +394,5 @@
         init();
     }
     window.runSourceHealthCheck = runHealthCheck;
+    window.removeDeadSources = removeDeadSources;
 })();
