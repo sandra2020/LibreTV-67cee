@@ -191,7 +191,12 @@ async function fetchYearPagedItems(
         try {
           return await fetchPage(pg);
         } catch {
-          return null;
+          // 上游偶发超时/重置会让年份页条数骤减，失败页重试一次再放弃
+          try {
+            return await fetchPage(pg);
+          } catch {
+            return null;
+          }
         }
       })
     );
