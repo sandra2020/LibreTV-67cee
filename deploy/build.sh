@@ -3,6 +3,7 @@ set -euo pipefail
 # Cloudflare Workers Builds: fetch upstream LibreTV, apply local fixes, build with OpenNext
 rm -rf /tmp/libretv-build
 git clone --depth 1 --branch v2.24.5 https://github.com/LibreSpark/LibreTV.git /tmp/libretv-build || git clone --depth 1 https://github.com/LibreSpark/LibreTV.git /tmp/libretv-build
+cp deploy/api-guard.ts /tmp/libretv-build/src/lib/api-guard.ts
 cp deploy/ssrf.ts /tmp/libretv-build/src/lib/ssrf.ts
 cp deploy/m3u8.ts /tmp/libretv-build/src/lib/m3u8.ts
 cp deploy/hls-loader.ts /tmp/libretv-build/src/lib/hls-loader.ts
