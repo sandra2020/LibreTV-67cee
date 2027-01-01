@@ -81,13 +81,30 @@
                     <button id="selectAllAdultBtn" onclick="selectAllAPIs(true, 'adult')" class="hidden px-2 py-1 bg-[#333] hover:bg-[#444] text-pink-300 text-xs rounded">全选成人资源</button>
                 </div>
 
+                <!-- 点播源测活 -->
+                <div class="flex flex-wrap items-center gap-2 mb-2">
+                    <button id="healthCheckBtn" class="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded">一键测活</button>
+                    <select id="healthScope" class="bg-[#222] border border-[#333] text-gray-300 text-xs rounded px-1 py-1">
+                        <option value="all">全部可见源</option>
+                        <option value="selected">只测已选</option>
+                    </select>
+                    <select id="healthSort" class="bg-[#222] border border-[#333] text-gray-300 text-xs rounded px-1 py-1">
+                        <option value="default">默认排序</option>
+                        <option value="fastest">存活/耗时排序</option>
+                    </select>
+                    <label class="flex items-center text-xs text-gray-400 cursor-pointer">
+                        <input type="checkbox" id="healthOnlyAlive" class="form-checkbox h-3 w-3 text-blue-600 bg-[#222] border border-[#333] mr-1">只看存活
+                    </label>
+                </div>
+                <div id="healthSummary" class="text-xs text-gray-500 mb-3"></div>
+
                 <!-- 成人资源显示后出现，点击重新隐藏 -->
                 <div class="mb-3">
                     <button id="hideAdultBtn" onclick="hideAdultContent()" class="hidden px-2 py-1 bg-pink-900 hover:bg-pink-800 text-pink-200 text-xs rounded">隐藏成人资源</button>
                 </div>
                 
                 <!-- API选择区域 - 使用滚动区域 -->
-                <div class="max-h-40 overflow-y-auto bg-[#191919] p-2 rounded-lg mb-3">
+                <div class="overflow-y-auto bg-[#191919] p-2 rounded-lg mb-3" style="max-height:16rem">
                     <div id="apiCheckboxes">
                         <!-- 这里将动态插入API复选框 -->
                     </div>
@@ -436,6 +453,7 @@
     <script defer src="/js/password.js?v=20270101d"></script>
     <script defer src="/js/search.js?v=20270101b"></script>
     <script defer src="/js/app.js?v=20270101b"></script>
+    <script defer src="/js/healthcheck.js?v=20270101e"></script>
 
     <!-- PWA 注册 -->
     <script defer src="/js/pwa-register.js?v=20270101b"></script>
