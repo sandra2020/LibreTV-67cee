@@ -204,12 +204,13 @@ export const api = {
     filterAdult: boolean,
     signal?: AbortSignal,
     section?: string,
-    page?: number
+    page?: number,
+    year?: string
   ) =>
     request<HomeResponse>('/api/home', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, filterAdult, section, page }),
+      body: JSON.stringify({ source, filterAdult, section, page, year }),
       signal,
     }),
 

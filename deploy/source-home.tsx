@@ -30,6 +30,8 @@ export function SourceHome({
   // 选中的分类路径：一级→二级→更深层级；空数组=最新更新
   const [path, setPath] = useState<HomeCategory[]>([]);
   const [page, setPage] = useState(1);
+  // 年份筛选：''=全部，'earlier'=2010 年以前，其余为四位年份
+  const [year, setYear] = useState('');
   const [artItem, setArtItem] = useState<SearchResultItem | null>(null);
   // 首页状态保持：分类/页码/滚动位置存 sessionStorage，点开视频返回时恢复原分类而不是跳回最新更新。
   // 按源+黄色过滤分开存，切换源时恢复该源上次状态（无记录才默认最新更新第 1 页）。
@@ -37,26 +39,35 @@ export function SourceHome({
   const restoredKeyRef = useRef<string | null>(null);
   const pendingScrollRef = useRef<number | null>(null);
   useEffect(() => {
-    let saved: { path?: HomeCategory[]; page?: number; scrollY?: number } | null = null;
+    let saved: { path?: HomeCategory[]; page?: number; scrollY?: number; year?: string } | null = null;
     try {
       const raw = sessionStorage.getItem(stateKey);
       if (raw) saved = JSON.parse(raw);
     } catch { /* 忽略损坏记录 */ }
     setPath(Array.isArray(saved?.path) ? saved.path : []);
     setPage(typeof saved?.page === 'number' && saved.page > 0 ? saved.page : 1);
+    setYear(typeof saved?.year === 'string' ? saved.year : '');
     pendingScrollRef.current = typeof saved?.scrollY === 'number' && saved.scrollY > 0 ? saved.scrollY : null;
     restoredKeyRef.current = stateKey;
   }, [stateKey]);
-  const saveState = (nextPath: HomeCategory[], nextPage: number, scrollY = window.scrollY) => {
+  const saveState = (
+    nextPath: HomeCategory[],
+    nextPage: number,
+    scrollY = window.scrollY,
+    nextYear = year
+  ) => {
     try {
-      sessionStorage.setItem(stateKey, JSON.stringify({ path: nextPath, page: nextPage, scrollY }));
+      sessionStorage.setItem(
+        stateKey,
+        JSON.stringify({ path: nextPath, page: nextPage, scrollY, year: nextYear })
+      );
     } catch { /* 存储不可用时静默 */ }
   };
   useEffect(() => {
     if (restoredKeyRef.current !== stateKey) return;
     saveState(path, page);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, page, stateKey]);
+  }, [path, page, year, stateKey]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onScroll = () => {
@@ -72,7 +83,7 @@ export function SourceHome({
       if (timer) clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, page, stateKey]);
+  }, [path, page, year, stateKey]);
   const query = useQuery({
     queryKey: ['source-home', source.key, source.url, yellowFilter],
     queryFn: ({ signal }) => api.home(source, yellowFilter, signal),
@@ -87,18 +98,22 @@ export function SourceHome({
     ? `${activeNode.kind === 'art' ? 'artcat' : 'cat'}:${activeNode.id}`
     : 'latest';
   // 分类内容/翻页只取当前标签一页；最新更新第 1 页用首屏数据不重复请求
+  const isArtActive = activeNode?.kind === 'art';
+  const effectiveYear = isArtActive ? '' : year;
+  const needsPageQuery = activeKey !== 'latest' || page > 1 || Boolean(effectiveYear);
   const pageQuery = useQuery({
-    queryKey: ['source-home-page', source.key, source.url, yellowFilter, activeKey, page],
-    queryFn: ({ signal }) => api.home(source, yellowFilter, signal, activeKey, page),
-    enabled: Boolean(query.data) && (activeKey !== 'latest' || page > 1),
+    queryKey: ['source-home-page', source.key, source.url, yellowFilter, activeKey, page, effectiveYear],
+    queryFn: ({ signal }) =>
+      api.home(source, yellowFilter, signal, activeKey, page, effectiveYear || undefined),
+    enabled: Boolean(query.data) && needsPageQuery,
     staleTime: 300_000,
     retry: false,
   });
-  const pagedSection = activeKey === 'latest' && page === 1 ? latestSection : pageQuery.data?.sections[0];
+  const pagedSection = needsPageQuery ? pageQuery.data?.sections[0] : latestSection;
   const displayItems = pagedSection?.items ?? [];
   const pageCount = pagedSection?.pageCount ?? 1;
-  const contentPending = (activeKey !== 'latest' || page > 1) && pageQuery.isPending;
-  const contentError = (activeKey !== 'latest' || page > 1) && pageQuery.isError;
+  const contentPending = needsPageQuery && pageQuery.isPending;
+  const contentError = needsPageQuery && pageQuery.isError;
   useEffect(() => {
     if (pendingScrollRef.current == null || contentPending || displayItems.length === 0) return;
     const y = pendingScrollRef.current;
@@ -107,6 +122,7 @@ export function SourceHome({
   }, [contentPending, displayItems.length]);
 
   const selectPath = (next: HomeCategory[]) => { setPath(next); setPage(1); };
+  const selectYear = (next: string) => { setYear(next); setPage(1); };
   // 点左上角 logo 回默认主页：分类/页码重置为最新更新第 1 页（保持状态已由 Header 清除）
   useEffect(() => {
     const onResetHome = () => {
@@ -114,6 +130,7 @@ export function SourceHome({
       setArtItem(null);
       setPath([]);
       setPage(1);
+      setYear('');
     };
     window.addEventListener('sandrass:reset-home', onResetHome);
     return () => window.removeEventListener('sandrass:reset-home', onResetHome);
@@ -199,6 +216,16 @@ export function SourceHome({
           </div>
         ) : null
       )}
+      {!isArtActive && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-4" role="tablist" aria-label="年份筛选">
+          {chip('全部', year === '', () => selectYear(''), 'year:all')}
+          {Array.from(
+            { length: new Date().getFullYear() - 2010 + 1 },
+            (_, i) => String(new Date().getFullYear() - i)
+          ).map((y) => chip(y, year === y, () => selectYear(y), `year:${y}`))}
+          {chip('更早', year === 'earlier', () => selectYear('earlier'), 'year:earlier')}
+        </div>
+      )}
       <section aria-label={path[path.length - 1]?.name ?? '最新更新'}>
         {contentPending ? (
           <GridSkeleton />
@@ -210,7 +237,7 @@ export function SourceHome({
             </button>
           </div>
         ) : displayItems.length === 0 ? (
-          <div className="text-center text-sm text-faint py-8">该分类暂无内容</div>
+          <div className="text-center text-sm text-faint py-8">{effectiveYear ? '该年份暂无内容' : '该分类暂无内容'}</div>
         ) : (
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
             {displayItems.map((item) => {

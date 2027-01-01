@@ -19,6 +19,15 @@ export const runtime = 'nodejs';
 const HOME_CACHE_TTL = 5 * 60 * 1000;
 const SECTION_ITEM_LIMIT = 16;
 const MAX_SUBCATEGORIES = 3;
+/** 年份筛选：上游 provide/vod 无年份参数（year/vod_year 均被忽略，h 是最近小时数），
+ * 改为服务端按 pagesize=100 大页扫描、按 vod_year 过滤填充。扫描页数封顶控制子请求：
+ * 单流至多 20 页（约 2000 条；上游不认 pagesize 时每页约 20 条，封顶放宽到 40 页），
+ * 多子分类合并时每子分类至多 12 页，总子请求仍低于 Workers 免费版 50 上限。 */
+const YEAR_SCAN_PAGESIZE = 100;
+const YEAR_SCAN_MAX_PAGES = 20;
+const YEAR_SCAN_MAX_PAGES_SMALL = 40;
+const YEAR_SCAN_MAX_PAGES_PER_SUB = 12;
+const YEAR_EARLIER_CUTOFF = 2010; // 「更早」= 2010 年以前
 /** 一级分类展示优先级（名称包含匹配） */
 const CATEGORY_PRIORITY = ['电影', '连续剧', '电视剧', '综艺', '动漫'];
 
@@ -135,6 +144,74 @@ async function fetchPagedItems(
   };
 }
 
+
+/** 年份是否匹配：year 为四位年份字符串，或 'earlier' 表示 2010 年以前 */
+function matchYear(item: SearchResultItem, year: string): boolean {
+  const y = Number.parseInt(String(item.year ?? ''), 10);
+  if (!Number.isFinite(y) || y <= 0) return false;
+  return year === 'earlier' ? y < YEAR_EARLIER_CUTOFF : y === Number(year);
+}
+
+/**
+ * 年份筛选取第 page 页：从上游第 1 页起大页扫描过滤，凑满 page*16+1 条即停
+ * （多 1 条用来判断还有下一页）。扫描封顶内凑不满时按已凑到的条数出页，
+ * 总页数只报到已确认的范围，避免点进不存在的尾页。
+ */
+async function fetchYearPagedItems(
+  fetchPage: (pg: number) => Promise<CmsPage>,
+  page: number,
+  year: string,
+  maxPages: number,
+  /** 多子分类合并时返回全部已凑条目，由调用方合并排序后再切页 */
+  returnAll = false
+): Promise<{ groups: TimedItem[]; pageCount: number }> {
+  const need = page * SECTION_ITEM_LIMIT + 1;
+  const collected: TimedItem[] = [];
+  const seen = new Set<string>();
+  const first = await fetchPage(1);
+  const pageSize = first.limit || first.rawCount;
+  const cap = pageSize >= YEAR_SCAN_PAGESIZE ? maxPages : Math.max(maxPages, YEAR_SCAN_MAX_PAGES_SMALL);
+  const scanLimit = Math.min(first.pageCount, cap);
+  let exhausted = first.pageCount <= 1 || first.rawCount < pageSize;
+  const absorb = (data: CmsPage) => {
+    for (const row of data.groups) {
+      if (!row.item.vodId || seen.has(row.item.vodId) || !matchYear(row.item, year)) continue;
+      seen.add(row.item.vodId);
+      collected.push(row);
+    }
+  };
+  absorb(first);
+  for (let start = 2; start <= scanLimit && collected.length < need; start += 8) {
+    const batch = Array.from(
+      { length: Math.min(8, scanLimit - start + 1) },
+      (_, i) => start + i
+    );
+    const pages = await Promise.all(
+      batch.map(async (pg) => {
+        try {
+          return await fetchPage(pg);
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const data of pages) {
+      if (!data) continue;
+      absorb(data);
+      if (data.rawCount < pageSize) exhausted = true;
+    }
+    if (exhausted) break;
+  }
+  const offset = (page - 1) * SECTION_ITEM_LIMIT;
+  const groups = returnAll ? collected : collected.slice(offset, offset + SECTION_ITEM_LIMIT);
+  const confirmedPages = Math.max(1, Math.ceil(collected.length / SECTION_ITEM_LIMIT));
+  return {
+    groups,
+    // 凑到 need 条说明至少还有下一页；扫描封顶未凑满时只报已确认页数
+    pageCount: collected.length >= need ? page + 1 : confirmedPages,
+  };
+}
+
 function buildCategoryTree(classes: CmsClass[], filterAdult: boolean, kind: 'vod' | 'art' = 'vod'): HomeCategory[] {
   const visible = classes.filter((c) => !(filterAdult && ADULT_CATEGORY_RE.test(c.type_name)));
   const byId = new Map<number, HomeCategory>();
@@ -163,7 +240,8 @@ async function fetchCategorySection(
   classes: CmsClass[],
   cat: CmsClass,
   page: number,
-  filterAdult: boolean
+  filterAdult: boolean,
+  year = ''
 ): Promise<HomeSection | null> {
   const subs = classes
     .filter(
@@ -176,6 +254,19 @@ async function fetchCategorySection(
   const results = await Promise.all(
     typeIds.map(async (tid) => {
       try {
+        if (year) {
+          return await fetchYearPagedItems(
+            async (pg) =>
+              toCmsPage(
+                await fetchCms(base, `ac=detail&t=${tid}&pg=${pg}&pagesize=${YEAR_SCAN_PAGESIZE}`),
+                source
+              ),
+            page,
+            year,
+            typeIds.length > 1 ? YEAR_SCAN_MAX_PAGES_PER_SUB : YEAR_SCAN_MAX_PAGES,
+            true
+          );
+        }
         return await fetchPagedItems(
           async (pg) => toCmsPage(await fetchCms(base, `ac=detail&t=${tid}&pg=${pg}`), source),
           page
@@ -186,9 +277,12 @@ async function fetchCategorySection(
     })
   );
   const items = filterAdultResults(
-    mergeLatest(results.map((r) => r.groups), SECTION_ITEM_LIMIT),
+    mergeLatest(
+      results.map((r) => r.groups),
+      year ? page * SECTION_ITEM_LIMIT : SECTION_ITEM_LIMIT
+    ),
     filterAdult
-  ).slice(0, SECTION_ITEM_LIMIT);
+  ).slice(year ? (page - 1) * SECTION_ITEM_LIMIT : 0, page * SECTION_ITEM_LIMIT);
   if (items.length === 0 && page === 1) return null;
   return {
     key: `cat:${cat.type_id}`,
@@ -227,7 +321,7 @@ async function handlePost(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
-  let body: { source?: SourceConfig; filterAdult?: boolean; section?: string; page?: number };
+  let body: { source?: SourceConfig; filterAdult?: boolean; section?: string; page?: number; year?: string };
   try {
     body = (await req.json()) as typeof body;
   } catch {
@@ -242,7 +336,11 @@ async function handlePost(req: Request) {
 
   const sectionKey = typeof body.section === 'string' ? body.section : '';
   const page = Math.min(10000, Math.max(1, Math.floor(Number(body.page) || 1)));
-  const cacheKey = `home:${base}:${filterAdult ? 1 : 0}:${sectionKey}:${sectionKey ? page : 1}`;
+  const year =
+    typeof body.year === 'string' && (/^\d{4}$/.test(body.year) || body.year === 'earlier')
+      ? body.year
+      : '';
+  const cacheKey = `home:${base}:${filterAdult ? 1 : 0}:${sectionKey}:${sectionKey ? page : 1}:${year}`;
   const cached = getCache<HomeResponse>(cacheKey);
   if (cached) return NextResponse.json(cached);
 
@@ -256,10 +354,21 @@ async function handlePost(req: Request) {
     if (sectionKey) {
       let section: HomeSection | null = null;
       if (sectionKey === 'latest') {
-        const paged = await fetchPagedItems(
-          async (pg) => toCmsPage(await fetchCms(base, `ac=detail&pg=${pg}`), source),
-          page
-        );
+        const paged = year
+          ? await fetchYearPagedItems(
+              async (pg) =>
+                toCmsPage(
+                  await fetchCms(base, `ac=detail&pg=${pg}&pagesize=${YEAR_SCAN_PAGESIZE}`),
+                  source
+                ),
+              page,
+              year,
+              YEAR_SCAN_MAX_PAGES
+            )
+          : await fetchPagedItems(
+              async (pg) => toCmsPage(await fetchCms(base, `ac=detail&pg=${pg}`), source),
+              page
+            );
         const items = filterAdultResults(
           mergeLatest([paged.groups], SECTION_ITEM_LIMIT),
           filterAdult
@@ -272,9 +381,12 @@ async function handlePost(req: Request) {
         if (!cat) {
           return NextResponse.json({ error: '分类不存在' }, { status: 400 });
         }
-        section = await fetchCategorySection(base, source, classes, cat, page, filterAdult);
-        if (!section || section.items.length === 0) {
+        section = await fetchCategorySection(base, source, classes, cat, page, filterAdult, year);
+        if (!year && (!section || section.items.length === 0)) {
           section = await fetchArtFallbackSection(source, classes, cat, page, filterAdult);
+        }
+        if (!section) {
+          section = { key: sectionKey, title: cat.type_name, items: [], page, pageCount: 1 };
         }
       } else if (sectionKey.startsWith('artcat:')) {
         const catId = Number(sectionKey.slice(7));
