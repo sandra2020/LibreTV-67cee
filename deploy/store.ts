@@ -726,10 +726,13 @@ export const useAppStore = create<AppState>()(
         const remapped = get().liveSelectedUrls.map(
           (u) => envUrlByNorm.get(normalizeSourceUrl(u)) ?? u
         );
+        const selected = [...new Set([...remapped, ...freshUrls])];
+        // 一个直播源都没启用时默认启用第一个预置源，避免直播页暂无频道
+        if (selected.length === 0 && list.length > 0) selected.push(list[0].url);
         set({
           liveEnvSources: list,
           liveEnvKeysSeen: [...get().liveEnvKeysSeen, ...list.map((s) => s.key)],
-          liveSelectedUrls: [...new Set([...remapped, ...freshUrls])],
+          liveSelectedUrls: selected,
         });
       },
 
