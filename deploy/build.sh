@@ -20,10 +20,6 @@ cp deploy/header.tsx /tmp/libretv-build/src/components/header.tsx
 cp deploy/source-manager.tsx /tmp/libretv-build/src/components/source-manager.tsx
 cp deploy/live-source-manager.tsx /tmp/libretv-build/src/components/live-source-manager.tsx
 cp deploy/live-player.tsx /tmp/libretv-build/src/components/live-player.tsx
-mkdir -p /tmp/libretv-build/src/app/live
-cp deploy/live-page.tsx /tmp/libretv-build/src/app/live/page.tsx
-mkdir -p /tmp/libretv-build/src/app/api/live/playlist
-cp deploy/live-playlist-route.ts /tmp/libretv-build/src/app/api/live/playlist/route.ts
 cp deploy/player-shell.tsx /tmp/libretv-build/src/components/player-shell.tsx
 cp deploy/video-card.tsx /tmp/libretv-build/src/components/video-card.tsx
 mkdir -p /tmp/libretv-build/src/app/watch
@@ -75,6 +71,10 @@ mkdir -p /tmp/libretv-build/src/app/api/auth
 cp deploy/auth-route.ts /tmp/libretv-build/src/app/api/auth/route.ts
 mkdir -p /tmp/libretv-build/src/app/api/stats
 cp deploy/stats-route.ts /tmp/libretv-build/src/app/api/stats/route.ts
+mkdir -p /tmp/libretv-build/src/app/game
+cp deploy/game-page.tsx /tmp/libretv-build/src/app/game/page.tsx
+mkdir -p /tmp/libretv-build/src/app/api/game
+cp deploy/game-route.ts /tmp/libretv-build/src/app/api/game/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/
 cd /tmp/libretv-build
 npm install --no-audit --no-fund
