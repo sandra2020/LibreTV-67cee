@@ -71,10 +71,8 @@ mkdir -p /tmp/libretv-build/src/app/api/auth
 cp deploy/auth-route.ts /tmp/libretv-build/src/app/api/auth/route.ts
 mkdir -p /tmp/libretv-build/src/app/api/stats
 cp deploy/stats-route.ts /tmp/libretv-build/src/app/api/stats/route.ts
-mkdir -p /tmp/libretv-build/src/app/game
-cp deploy/game-page.tsx /tmp/libretv-build/src/app/game/page.tsx
-mkdir -p /tmp/libretv-build/src/app/api/game
-cp deploy/game-route.ts /tmp/libretv-build/src/app/api/game/route.ts
+mkdir -p /tmp/libretv-build/src/app/api/feedback
+cp deploy/feedback-route.ts /tmp/libretv-build/src/app/api/feedback/route.ts
 cp deploy/wrangler.jsonc deploy/open-next.config.ts /tmp/libretv-build/
 cd /tmp/libretv-build
 npm install --no-audit --no-fund

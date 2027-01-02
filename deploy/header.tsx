@@ -202,9 +202,6 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/comic" active={pathname === '/comic'}>
               漫画
             </HeaderLink>
-            <HeaderLink href="/game" active={pathname === '/game'}>
-              游戏
-            </HeaderLink>
             <HeaderLink href="/about" active={pathname === '/about'}>
               关于
             </HeaderLink>
@@ -279,9 +276,6 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               </MenuRow>
               <MenuRow href="/comic" active={pathname === '/comic'} icon="link" onNavigate={closeMenu}>
                 漫画
-              </MenuRow>
-              <MenuRow href="/game" active={pathname === '/game'} icon="link" onNavigate={closeMenu}>
-                游戏
               </MenuRow>
               <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
                 关于

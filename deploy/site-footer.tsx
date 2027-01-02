@@ -90,6 +90,21 @@ export function SiteFooter() {
   const { version } = useAuth();
   const upstreamUpdate = useUpstreamUpdate(version);
   const [stats, setStats] = useState<{ today: number; total: number } | null>(null);
+  const [fbOpen, setFbOpen] = useState(false);
+  const [fbContent, setFbContent] = useState('');
+  const [fbContact, setFbContact] = useState('');
+  const [fbState, setFbState] = useState<'idle' | 'sending' | 'done' | 'error'>('idle');
+  const [fbError, setFbError] = useState('');
+  async function submitFeedback() {
+    if (fbContent.trim().length < 2) { setFbError('请填写反馈内容'); setFbState('error'); return; }
+    setFbState('sending'); setFbError('');
+    try {
+      const r = await fetch('/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: fbContent.trim(), contact: fbContact.trim(), page: location.pathname }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || '提交失败，请稍后再试');
+      setFbState('done'); setFbContent(''); setFbContact('');
+    } catch (e) { setFbError(e instanceof Error ? e.message : '提交失败'); setFbState('error'); }
+  }
   useEffect(() => {
     let alive = true;
     fetch('/api/stats')
@@ -115,7 +130,29 @@ export function SiteFooter() {
         {' · 有问题请联系 '}
         <a href="mailto:admin@sandra.de5.net" className="hover:text-accent">admin@sandra.de5.net</a>
         {stats && <>{' · 今日访问 '}{stats.today.toLocaleString()}{' · 总访问 '}{stats.total.toLocaleString()}</>}
+        {' · '}
+        <button type="button" onClick={() => { setFbOpen(true); setFbState('idle'); }} className="hover:text-accent">意见反馈</button>
       </p>
+      {fbOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setFbOpen(false)}>
+          <div className="w-full max-w-md rounded-2xl border border-line bg-chip p-5 text-left shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-faint">意见反馈</h2>
+              <button type="button" onClick={() => setFbOpen(false)} className="text-faint hover:text-accent">✕</button>
+            </div>
+            {fbState === 'done' ? (
+              <p className="py-6 text-center text-sm text-faint">已收到，感谢反馈！</p>
+            ) : (
+              <>
+                <textarea value={fbContent} onChange={(e) => setFbContent(e.target.value)} rows={5} maxLength={1000} placeholder="说说遇到的问题或想要的功能…" className="w-full rounded-lg border border-line bg-transparent p-3 text-sm text-faint outline-none focus:border-accent" />
+                <input value={fbContact} onChange={(e) => setFbContact(e.target.value)} maxLength={100} placeholder="联系方式（可选，邮箱/微信）" className="mt-3 w-full rounded-lg border border-line bg-transparent p-3 text-sm text-faint outline-none focus:border-accent" />
+                {fbState === 'error' && <p className="mt-2 text-xs text-red-400">{fbError}</p>}
+                <button type="button" disabled={fbState === 'sending'} onClick={submitFeedback} className="mt-4 w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-white disabled:opacity-50">{fbState === 'sending' ? '提交中…' : '提交反馈'}</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </footer>
   );
 }
