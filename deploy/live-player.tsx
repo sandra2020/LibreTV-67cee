@@ -51,9 +51,11 @@ interface LivePlayerProps {
   onNextChannel?: () => void;
   /** 音量放大（Web Audio 增益链）：默认关闭，关闭时完全不接入音频链路 */
   volumeBoost: boolean;
+  /** 直连+代理均失败的最终错误回调（页面据此自动切换同名备用线路） */
+  onPlaybackError?: (message: string) => void;
 }
 
-export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoost }: LivePlayerProps) {
+export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoost, onPlaybackError }: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
@@ -76,6 +78,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
   // 创建实例的 effect 不依赖 volumeBoost（换台才重建），起播回调靠这个 ref 读最新设置
   const volumeBoostSettingRef = useRef(volumeBoost);
   volumeBoostSettingRef.current = volumeBoost;
+  const onPlaybackErrorRef = useRef(onPlaybackError);
+  onPlaybackErrorRef.current = onPlaybackError;
 
   // url 变化即换台：显示频道名 2.5s
   useEffect(() => {
@@ -120,6 +124,16 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       }
     };
 
+    let errorNotified = false;
+    /** 最终失败：显示错误并通知页面切备用线路（每条线路只通知一次） */
+    const fail = (message: string) => {
+      setError(message);
+      if (!errorNotified) {
+        errorNotified = true;
+        onPlaybackErrorRef.current?.(message);
+      }
+    };
+
     /**
      * 原生播放：mp4/webm 等容器交给 <video> 直接播放。
      * 也作为 HLS 两级都失败后的兜底——覆盖"地址没有 .m3u8 后缀但内容其实是 MP4"的源。
@@ -141,7 +155,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
           setupNative(video, proxyUrl(url), false, failMessage);
           return;
         }
-        setError(failMessage || '该地址不是可播放的直播流（内容可能是文件或错误提示）');
+        fail(failMessage || '该地址不是可播放的直播流（内容可能是文件或错误提示）');
       };
       video.addEventListener('error', onError);
       nativeCleanup = () => video.removeEventListener('error', onError);
@@ -195,7 +209,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
             hls.recoverMediaError();
             return;
           }
-          setError('直播流解码失败，可能该频道编码不受当前浏览器支持，请尝试其他频道');
+          fail('直播流解码失败，可能该频道编码不受当前浏览器支持，请尝试其他频道');
           return;
         }
         if (!playbackStarted) {
@@ -218,7 +232,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
           // 播放中网络抖动：尝试恢复拉流；连续失败达到阈值则报错退出
           liveNetRetryCount++;
           if (liveNetRetryCount > 5) {
-            setError(`直播流中断${codeHint}，该源可能已失效，请尝试其他频道`);
+            fail(`直播流中断${codeHint}，该源可能已失效，请尝试其他频道`);
             return;
           }
           hls.startLoad();
@@ -237,12 +251,12 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       try {
         Mpegts = (await import('mpegts.js')).default;
       } catch {
-        setError('FLV 播放模块加载失败，请检查网络后重试');
+        fail('FLV 播放模块加载失败，请检查网络后重试');
         return;
       }
       if (disposed || destroyed) return;
       if (!Mpegts.getFeatureList().mseLivePlayback) {
-        setError('当前浏览器不支持 FLV 直播播放');
+        fail('当前浏览器不支持 FLV 直播播放');
         return;
       }
       const player = Mpegts.createPlayer(
@@ -269,7 +283,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
           void setupFlv(video, proxyUrl(url), false);
           return;
         }
-        setError(`直播流加载失败（${errType}），请尝试其他频道`);
+        fail(`直播流加载失败（${errType}），请尝试其他频道`);
       });
       player.play().catch(() => {});
     };
@@ -465,7 +479,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     // 15s 内未起播则提示
     const startTimer = setTimeout(() => {
       if (!playbackStarted && !disposed && !destroyed) {
-        setError('频道加载超时，可能该源已失效，请尝试其他频道');
+        fail('频道加载超时，可能该源已失效，请尝试其他频道');
       }
     }, 15000);
 

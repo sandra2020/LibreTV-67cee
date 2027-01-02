@@ -51,6 +51,12 @@ function LiveContent() {
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const { verified } = useAuth();
   const [copied, setCopied] = useState(false);
+  /** 备用线路切换提示（当前线路 403/失效时自动找同名频道其他线路） */
+  const [fallbackNotice, setFallbackNotice] = useState('');
+  /** 已尝试失败的线路 URL（按频道名重置，避免备用线路之间来回循环） */
+  const triedUrlsRef = useRef<Set<string>>(new Set());
+  const triedForNameRef = useRef('');
+  const fallbackBusyRef = useRef(false);
   // 移动端频道抽屉开合
   const [listOpen, setListOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -225,6 +231,55 @@ function LiveContent() {
     [selectChannel]
   );
 
+  /**
+   * 当前线路播放失败（403/404/超时等）：在全部直播源（含未勾选的预置/手动源）
+   * 里找同名频道的其他线路自动切换；备用线路再失败会再次触发，逐条试完为止。
+   * 整源流主机失效时（如某源全部频道 403）靠这个恢复，不用用户手动换源。
+   */
+  const handlePlaybackError = useCallback(async () => {
+    const cur = currentChannelRef.current;
+    if (!cur || fallbackBusyRef.current) return;
+    if (triedForNameRef.current !== cur.name) {
+      triedForNameRef.current = cur.name;
+      triedUrlsRef.current = new Set();
+    }
+    triedUrlsRef.current.add(cur.url);
+    const norm = (n: string) =>
+      n.replace(/[\s\-_·.]/g, '').replace(/(HD|4K|高清|超清|字幕|硬字幕)$/i, '').toLowerCase();
+    const target = norm(cur.name);
+    fallbackBusyRef.current = true;
+    setFallbackNotice(`「${cur.name}」当前线路失效，正在查找备用线路...`);
+    try {
+      // 先用已加载频道（含同源重复线路），再逐个拉其他源（服务端有 10 分钟缓存）
+      const candidates: LiveChannelItem[] = [];
+      const collect = (list: LiveChannelItem[]) => {
+        for (const c of list) {
+          if (norm(c.name) === target && !triedUrlsRef.current.has(c.url)) candidates.push(c);
+        }
+      };
+      collect(channels);
+      if (candidates.length === 0) {
+        for (const source of allSources) {
+          try {
+            const playlist = await api.livePlaylist(source.url);
+            collect(playlist.channels.map((c) => ({ ...c, epg: source.epg, sourceUrl: source.url })));
+          } catch { /* 该源拉取失败，继续下一个 */ }
+          if (candidates.length >= 5) break;
+        }
+      }
+      const next = candidates[0];
+      if (next) {
+        triedUrlsRef.current.add(next.url);
+        setFallbackNotice(`已自动切换「${cur.name}」备用线路`);
+        selectChannel(next);
+      } else {
+        setFallbackNotice(`「${cur.name}」无可用备用线路，请尝试其他频道`);
+      }
+    } finally {
+      fallbackBusyRef.current = false;
+    }
+  }, [allSources, channels, selectChannel]);
+
   if (!verified) {
     return (
       <div className="min-h-screen flex flex-col">
@@ -254,6 +309,7 @@ function LiveContent() {
                   onPrevChannel={goPrevChannel}
                   onNextChannel={goNextChannel}
                   volumeBoost={volumeBoost}
+                  onPlaybackError={handlePlaybackError}
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black">
@@ -270,6 +326,12 @@ function LiveContent() {
                 </div>
               )}
             </div>
+
+            {fallbackNotice && (
+              <p className="text-xs text-warning bg-surface-raised border border-line rounded-lg px-3 py-2 mt-3">
+                {fallbackNotice}
+              </p>
+            )}
 
             {/* 频道信息条 */}
             {currentChannel && (
